@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `slice_sample`: a reproducible random sample of rows; `rng` is required,
+  `replace = true` samples with replacement, and without replacement an `n`
+  larger than the table is an error.
 - `slice_min` and `slice_max`: the `n` smallest or largest rows with
   `with_ties`; `missing` is never selected, and in a column with `missing`
   asking for more rows than there are known values is an error.

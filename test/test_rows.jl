@@ -2,6 +2,15 @@ using Test, TableOps, StableRNGs
 isdefined(@__MODULE__, :same_table) || include("checks.jl")
 rn(x) = getfield(x, :names)
 rc(x) = getfield(x, :columns)
+struct RowsTestRNG end
+Base.rand(::RowsTestRNG, r::UnitRange{Int}) = first(r)
+struct RowsRecordRNG
+    calls::Vector{UnitRange{Int}}
+end
+function Base.rand(g::RowsRecordRNG, r::UnitRange{Int})
+    push!(g.calls, r)
+    first(r)
+end
 rint(rng, n, hi) = [Base.rand(rng, 1:hi) for _ in 1:n]
 
 @testset "_gather and _take" begin
@@ -816,4 +825,169 @@ end
         "not missing. Got x has $(count(!ismissing, x)) of them, n = 450. Use n = " *
         "$(count(!ismissing, x)) or less, or drop the missing rows first with " *
         "where(t, :x => each(!ismissing))."
+end
+
+@testset "slice_sample" begin
+    d = Table(; a = [10, 20, 30, 40, 50], i = [1, 2, 3, 4, 5])
+    big1000 = Table(; i = collect(1:1000))
+    s = slice_sample(d; n = 3, rng = StableRNG(1))
+    @test nrow(s) == 3 && length(unique(s.i)) == 3 && all(in(1:5), s.i)
+    @test s.a == 10 .* s.i
+    @test same_table(s, slice_sample(d; n = 3, rng = StableRNG(1)))
+    @test same_table(s, slice_sample(; n = 3, rng = StableRNG(1))(d))
+    @test same_table(s, d |> slice_sample(; n = 3, rng = StableRNG(1)))
+    @test !same_table(slice_sample(big1000; n = 10, rng = StableRNG(1)),
+                      slice_sample(big1000; n = 10, rng = StableRNG(2)))
+    @test rc(s)[1] !== rc(d)[1] && rn(s) !== rn(d)
+    @test sort(slice_sample(d; n = 5, rng = StableRNG(3)).i) == 1:5
+    @test same_table(slice_sample(d; n = 0, rng = StableRNG(1)),
+                     Table(; a = Int[], i = Int[]))
+    r = StableRNG(9)
+    draws = [slice_sample(big1000; n = 5, rng = r).i for _ in 1:20]
+    @test length(unique(draws)) > 1
+    f = slice_sample(; n = 5, rng = StableRNG(4), replace = true)
+    @test nrow(f(d)) == 5 && nrow(f(d)) == 5
+    @test !same_table(f(big1000), f(big1000))
+    w = slice_sample(d; n = 12, rng = StableRNG(5), replace = true)
+    @test nrow(w) == 12 && all(in(1:5), w.i) && w.a == 10 .* w.i
+    @test same_table(w, slice_sample(d; n = 12, rng = StableRNG(5), replace = true))
+    one = Table(; a = [7])
+    @test slice_sample(one; n = 1, rng = StableRNG(1)).a == [7]
+    @test slice_sample(one; n = 3, rng = StableRNG(1), replace = true).a == [7, 7, 7]
+    e = Table(; a = Int[])
+    @test same_table(slice_sample(e; n = 0, rng = StableRNG(1)), e)
+    @test same_table(slice_sample(e; n = 0, rng = StableRNG(1), replace = true), e)
+    @test ncol(slice_sample(Table(); n = 0, rng = StableRNG(1))) == 0
+    u = Table(; var"unit price" = [1.0, 2.0], ü = ["a", "b"])
+    @test slice_sample(u; n = 1, rng = StableRNG(1)).var"unit price" isa Vector{Float64}
+    @test rn(slice_sample(u; n = 1, rng = StableRNG(1))) == [Symbol("unit price"), :ü]
+    m = Table(; a = Union{Missing,Float64}[missing, NaN, 1.0])
+    @test isequal(sort(slice_sample(m; n = 3, rng = StableRNG(1)).a), [1.0, NaN, missing])
+    @test slice_sample(m; n = 1, rng = StableRNG(1)).a isa Vector{Union{Missing,Float64}}
+    check_input_unchanged(x -> slice_sample(x; n = 2, rng = StableRNG(1)), d)
+    check_concrete_eltypes(slice_sample(Table(; a = [1], m = [missing]); n = 1,
+                                        rng = StableRNG(1)))
+    @test @inferred(TableOps._sample_rows(StableRNG(1), 5, 3, false)) isa Vector{Int}
+    @test @inferred(TableOps._sample_rows(StableRNG(1), 5, 8, true)) isa Vector{Int}
+    @test TableOps._sample_rows(StableRNG(1), 5, 0, false) == Int[]
+    @test TableOps._sample_rows(StableRNG(1), 1, 1, false) == [1]
+    # This rng always draws 1, so the sample is known by hand.
+    @test same_table(slice_sample(d; n = 2, rng = RowsTestRNG()),
+                     Table(; a = [10, 50], i = [1, 5]))
+    @test same_table(slice_sample(d; n = 3, rng = RowsTestRNG(), replace = true),
+                     Table(; a = [10, 10, 10], i = [1, 1, 1]))
+    g = RowsRecordRNG(UnitRange{Int}[])
+    slice_sample(d; n = 2, rng = g)
+    @test g.calls == [1:5, 1:4]
+    g = RowsRecordRNG(UnitRange{Int}[])
+    slice_sample(d; n = 3, rng = g, replace = true)
+    @test g.calls == [1:5, 1:5, 1:5]
+    g = RowsRecordRNG(UnitRange{Int}[])
+    slice_sample(d; n = 5, rng = g)
+    @test g.calls == [1:5, 1:4, 1:3, 1:2]
+    # errors
+    rngmsg = "Pass a random number generator, for example rng = StableRNG(1) from " *
+        "StableRNGs.jl or rng = Xoshiro(1) from Random."
+    @test msg(() -> slice_sample(d; n = 2)) == "slice_sample: rng is required so " *
+        "that a sample can be reproduced. Got no rng. " * rngmsg
+    @test msg(() -> slice_sample(; n = 2)) == msg(() -> slice_sample(d; n = 2))
+    @test msg(() -> slice_sample(d; n = 2, rng = nothing)) ==
+        msg(() -> slice_sample(d; n = 2))
+    @test msg(() -> slice_sample(d; n = 2, rng = 1)) ==
+        "slice_sample: rng must be a random number generator. Got 1. " * rngmsg
+    @test msg(() -> slice_sample(; n = 2, rng = "a")) ==
+        "slice_sample: rng must be a random number generator. Got \"a\". " * rngmsg
+    @test msg(() -> slice_sample(d; rng = StableRNG(1))) ==
+        "slice_sample: n is required. Got no n. Write, for example, n = 3."
+    @test msg(() -> slice_sample(; rng = StableRNG(1))) ==
+        msg(() -> slice_sample(d; rng = StableRNG(1)))
+    @test msg(() -> slice_sample(d)) == msg(() -> slice_sample(d; rng = StableRNG(1)))
+    @test msg(() -> slice_sample(d; n = -1, rng = StableRNG(1))) ==
+        "slice_sample: n must be a whole number of 0 or more. Got -1. " *
+        "Write, for example, n = 3."
+    @test msg(() -> slice_sample(d; n = true, rng = StableRNG(1))) ==
+        "slice_sample: n must be a whole number of 0 or more. Got true. " *
+        "Write, for example, n = 3."
+    @test msg(() -> slice_sample(; n = 1.5, rng = StableRNG(1))) ==
+        "slice_sample: n must be a whole number of 0 or more. Got 1.5. " *
+        "Write, for example, n = 3."
+    @test msg(() -> slice_sample(d; n = 6, rng = StableRNG(1))) ==
+        "slice_sample: n is larger than the number of rows. Got n = 6 with 5 rows. " *
+        "Use n = 5 or less, or replace = true to sample with replacement."
+    @test msg(() -> slice_sample(d; n = 6, rng = StableRNG(1), replace = false)) ==
+        msg(() -> slice_sample(d; n = 6, rng = StableRNG(1)))
+    @test msg(() -> slice_sample(d; n = big(10)^30, rng = StableRNG(1))) ==
+        "slice_sample: n is larger than the number of rows. Got n = " *
+        "1000000000000000000000000000000 with 5 rows. Use n = 5 or less, or " *
+        "replace = true to sample with replacement."
+    @test msg(() -> slice_sample(d; n = typemax(UInt), rng = StableRNG(1))) ==
+        "slice_sample: n is larger than the number of rows. Got n = " *
+        "18446744073709551615 with 5 rows. Use n = 5 or less, or " *
+        "replace = true to sample with replacement."
+    @test msg(() -> slice_sample(d; n = big(10)^30, rng = StableRNG(1),
+                                 replace = true)) ==
+        "slice_sample: n is too large to hold the sample. Got n = " *
+        "1000000000000000000000000000000. Use a smaller n."
+    @test msg(() -> slice_sample(d; n = typemax(Int), rng = StableRNG(1),
+                                 replace = true)) ==
+        "slice_sample: n is too large to hold the sample. Got n = " *
+        "9223372036854775807. Use a smaller n."
+    @test msg(() -> slice_sample(; n = typemax(Int), rng = StableRNG(1),
+                                 replace = true)) ==
+        "slice_sample: n is too large to hold the sample. Got n = " *
+        "9223372036854775807. Use a smaller n."
+    @test msg(() -> slice_sample(; n = big(10)^30, rng = StableRNG(1), replace = true)) ==
+        "slice_sample: n is too large to hold the sample. Got n = " *
+        "1000000000000000000000000000000. Use a smaller n."
+    pipe = slice_sample(; n = 6, rng = StableRNG(1))
+    @test msg(() -> pipe(d)) == msg(() -> slice_sample(d; n = 6, rng = StableRNG(1)))
+    @test msg(() -> pipe(d)) ==
+        "slice_sample: n is larger than the number of rows. Got n = 6 with 5 rows. " *
+        "Use n = 5 or less, or replace = true to sample with replacement."
+    pipe0 = slice_sample(; n = 2, rng = StableRNG(1), replace = true)
+    @test msg(() -> pipe0(e)) ==
+        "slice_sample: cannot sample from a table with no rows. Got n = 2 with " *
+        "0 rows. Use n = 0."
+    @test msg(() -> pipe0(e)) ==
+        msg(() -> slice_sample(e; n = 2, rng = StableRNG(1), replace = true))
+    @test msg(() -> slice_sample(e; n = 2, rng = StableRNG(1), replace = true)) ==
+        "slice_sample: cannot sample from a table with no rows. Got n = 2 with " *
+        "0 rows. Use n = 0."
+    @test msg(() -> slice_sample(e; n = 2, rng = StableRNG(1))) ==
+        msg(() -> slice_sample(e; n = 2, rng = StableRNG(1), replace = true))
+    @test msg(() -> slice_sample(d; n = 1, rng = StableRNG(1), replace = 1)) ==
+        "slice_sample: replace must be true or false. Got 1. " *
+        "Write replace = true or replace = false."
+    @test msg(() -> slice_sample(; n = 1, rng = StableRNG(1), replace = nothing)) ==
+        "slice_sample: replace must be true or false. Got nothing. " *
+        "Write replace = true or replace = false."
+    @test msg(() -> slice_sample(5; n = 1, rng = StableRNG(1))) ==
+        "slice_sample: input is not a Tables.jl table. Got Int64. Pass a NamedTuple " *
+        "of vectors, a vector of NamedTuples or another Tables.jl table; collect a " *
+        "generator first: Table(collect(x))."
+end
+
+@testset "slice_sample frequencies" begin
+    rng = StableRNG(42)
+    perms = Dict{Vector{Int},Int}()
+    t3 = Table(; i = [1, 2, 3])
+    for _ in 1:6000
+        p = slice_sample(t3; n = 3, rng).i
+        perms[p] = get(perms, p, 0) + 1
+    end
+    @test length(perms) == 6 && all(c -> 800 <= c <= 1200, values(perms))
+    t5 = Table(; i = collect(1:5))
+    inc = zeros(Int, 5)
+    for _ in 1:5000
+        for r in slice_sample(t5; n = 2, rng).i
+            inc[r] += 1
+        end
+    end
+    @test all(c -> 1700 <= c <= 2300, inc)
+    t4 = Table(; i = collect(1:4))
+    firsts = zeros(Int, 4)
+    for _ in 1:4000
+        firsts[slice_sample(t4; n = 1, rng, replace = true).i[1]] += 1
+    end
+    @test all(c -> 800 <= c <= 1200, firsts)
 end

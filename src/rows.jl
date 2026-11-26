@@ -615,3 +615,112 @@ function _extend_ties(key::AbstractVector, o::Vector{Int}, k::Int, m::Int)
     end
     k
 end
+
+const _rngfix = "Pass a random number generator, for example " *
+    "rng = StableRNG(1) from StableRNGs.jl or rng = Xoshiro(1) from Random."
+
+# The type of rng is left open: the package cannot name it.
+function _sampleargs(n, rng, replace)::Tuple{Int,Any,Bool}
+    k = _checkn(:slice_sample, n)
+    rng === nothing && _argerror(:slice_sample,
+        "rng is required so that a sample can be reproduced", Text("no rng"), _rngfix)
+    hasmethod(Base.rand, Tuple{typeof(rng),UnitRange{Int}}) || _argerror(:slice_sample,
+        "rng must be a random number generator", rng, _rngfix)
+    rep = _checkflag(:slice_sample, :replace, replace)
+    # A sample larger than the memory cannot be held.
+    rep && k > Sys.total_memory() ÷ sizeof(Int) && _argerror(:slice_sample,
+        "n is too large to hold the sample", Text("n = $n"), "Use a smaller n.")
+    k, rng, rep
+end
+
+"""
+    slice_sample(t; n, rng, replace = false)
+    slice_sample(; n, rng, replace = false)
+
+Keep `n` rows of `t` chosen at random, in the order they were drawn. `n` is a
+whole number of 0 or more (any integer type, but not `Bool`) and is required.
+`rng` is required too, so that a sample can always be reproduced: pass a
+generator such as `StableRNG(1)` from StableRNGs.jl or `Xoshiro(1)` from
+Random. The generator is advanced by the call.
+
+Without replacement (the default) every row is drawn at most once, using a
+partial shuffle of the row numbers, and `n` may not exceed the number of rows;
+a larger `n` is an error, so that a sample is never quietly smaller than
+asked. With `replace = true` each row is drawn independently, so a row can come
+back and `n` may exceed the number of rows, but an `n` that is larger than
+the memory of the machine could hold is an error. A table with no rows
+can only be sampled with `n = 0`, which gives no rows and keeps the column
+types.
+
+The same seed gives the same sample on one Julia version and one generator; the
+sample is not promised to be the same across generators. In the pipe form the
+returned function holds `rng`, so each call draws a new sample. The result never
+shares columns with the input.
+
+Without replacement every ordered sample of `n` rows is equally likely. The
+sample uses memory proportional to the number of rows.
+
+# Examples
+The usual call (the sample depends on the generator):
+
+```julia
+using TableOps, StableRNGs
+t = Table(; a = [3, 1, 2], b = ["x", "y", "z"])
+slice_sample(t; n = 2, rng = StableRNG(1))
+```
+
+Any value with a `rand(rng, 1:i)` method works as `rng`. This toy generator
+always draws the first number, which gives a fixed result:
+
+```jldoctest
+julia> using TableOps
+
+julia> struct FirstRNG end
+
+julia> Base.rand(::FirstRNG, r::UnitRange{Int}) = first(r);
+
+julia> t = Table(; a = [3, 1, 2], b = ["x", "y", "z"]);
+
+julia> pull(slice_sample(t; n = 2, rng = FirstRNG()), :b)
+2-element Vector{String}:
+ "x"
+ "z"
+
+julia> pull(t |> slice_sample(; n = 3, rng = FirstRNG(), replace = true), :b)
+3-element Vector{String}:
+ "x"
+ "x"
+ "x"
+```
+"""
+function slice_sample(t; n = nothing, rng = nothing, replace = false)
+    k, r, rep = _sampleargs(n, rng, replace)
+    _slice_sample(_table(t, :slice_sample), k, r, rep, n)
+end
+function slice_sample(; n = nothing, rng = nothing, replace = false)
+    k, r, rep = _sampleargs(n, rng, replace)
+    t -> _slice_sample(_table(t, :slice_sample), k, r, rep, n)
+end
+
+# shown is the n as the user gave it, for the messages.
+function _slice_sample(t::Table, n::Int, rng, replace::Bool, shown = n)::Table
+    N = nrow(t)
+    n > 0 && N == 0 && _argerror(:slice_sample,
+        "cannot sample from a table with no rows", Text("n = $shown with 0 rows"),
+        "Use n = 0.")
+    !replace && n > N && _argerror(:slice_sample,
+        "n is larger than the number of rows", Text("n = $shown with $N rows"),
+        "Use n = $N or less, or replace = true to sample with replacement.")
+    _take(t, _sample_rows(rng, N, n, replace))
+end
+
+# Partial Durstenfeld shuffle: the first n steps.
+function _sample_rows(rng, N::Int, n::Int, replace::Bool)::Vector{Int}
+    replace && return Int[Base.rand(rng, 1:N) for _ in 1:n]
+    a = collect(1:N)
+    for i in N:-1:max(N - n + 1, 2)
+        j = Base.rand(rng, 1:i)
+        a[i], a[j] = a[j], a[i]
+    end
+    reverse(a[N - n + 1:N])
+end
