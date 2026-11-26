@@ -302,9 +302,13 @@ bind_rows(ts...; id = nothing)           bind_cols(ts...)
 - **`where` keeps only rows where the condition is `true`.** `false` and
   `missing` rows are dropped, as SQL `WHERE` does. A condition that is not `Bool`
   or `missing` is an error. Note for the docs: `!(x == 1)` also drops rows where
-  `x` is `missing`.
-- **Grouping:** all `missing` keys form one group, listed last. `distinct` and
-  `tally` treat `missing` the same way, so the verbs agree *(own choice)*.
+  `x` is `missing`. `where` evaluates every condition on the whole table and
+  combines them with AND. A condition on columns must give one value per row;
+  only a function of the table may give one value for the whole table
+  *(own choice)*.
+- **Grouping:** all `missing` keys form one group, listed last. In `distinct`
+  and `tally`, `missing` is one key as well, so the verbs agree; `distinct` keeps
+  the first occurrence, in the original order (see Order) *(own choice)*.
 - **Joins:** `missing` keys never match (as SQL `NULL`); `match_missing = true`
   makes them match. `NaN` keys are ordinary values and match each other.
 - **Key equality** (grouping, `distinct`, joins, set operations) is Julia's
@@ -320,9 +324,15 @@ bind_rows(ts...; id = nothing)           bind_cols(ts...)
 Every verb has a documented, deterministic output order.
 
 - `arrange` is a stable sort. `missing` sorts last, also with `desc`
-  *(own choice)*. `NaN` follows Julia's `isless` (after `+Inf`).
+  *(own choice)*. `NaN` follows Julia's `isless` (after `+Inf`). `-0.0` and `0.0`
+  are one key: they tie and keep the input order, as in key equality
+  *(own choice)*.
 - `arrange` on a grouped table sorts the whole table and ignores the groups
   unless `by_group = true` *(own choice)*.
+- `slice_min` and `slice_max` return the rows in ranked order, ties in input
+  order. `missing` is never selected. In a column with `missing`, an `n` above
+  the number of present values is an error; without `missing`, an `n` above the
+  row count returns all rows *(own choice)*.
 - Groups are sorted by key; `group_by(…; sort = false)` keeps the order of first
   appearance.
 - `distinct` keeps the first occurrence of each row, in the original order.

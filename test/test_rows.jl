@@ -66,8 +66,14 @@ end
     kwmsg(kv) = "where: conditions are positional, not keywords. Got $kv. " *
         "Write a condition such as where(t, :x => each(>(1))); " *
         "to add a column use mutate."
-    lenmsg(m) = "where: a condition has the wrong length. Got condition 1 has $m rows, " *
-        "the table has 4. Return one true or false per row, or a single one for every row."
+    lenmsg(m, fix = "Return one value per row, or use :x => each(f).") =
+        "where: a condition has the wrong length. Got condition 1 has $m rows, " *
+        "the table has 4. $fix"
+    lenfn = "Return one true or false per row, or a single one for every row."
+    onemsg(k, v, n = 4) = "where: a condition on columns must give one value per row. " *
+        "Got condition $k gave $v for $n $(n == 1 ? "row" : "rows"). " *
+        "Write :x => each(f) to test each value, or a function of the table " *
+        "such as t -> … for one value for the whole table."
     r = check_forms_agree(where, w, :a => each(>(1)))
     @test same_table(r, Table(; a = [3, 2], b = ["x", "z"], c = cm[1.5, 3.5]))
     @test all(i -> rc(r)[i] !== rc(w)[i], 1:3) && rn(r) !== rn(w)
@@ -89,16 +95,18 @@ end
         Table(; k = [true], i = [1]))
     @test same_table(where(k, :k => each(!ismissing)),
         Table(; k = Union{Missing,Bool}[true, false, true], i = [1, 2, 4]))
-    # a single value or a length-1 result applies to every row
+    # one value from a function of the table fits every row
     none = Table(; a = Int[], b = String[], c = cm[])
     @test same_table(where(w, tt -> true), w)
     @test rc(where(w, tt -> true))[1] !== rc(w)[1]
     @test same_table(where(w, tt -> false), none)
     @test same_table(where(w, tt -> missing), none)
-    @test same_table(where(w, :a => (a -> sum(a) > 5)), w)
-    @test same_table(where(w, :a => (a -> [true])), w)
-    @test same_table(where(w, :a => (a -> [false])), none)
-    @test same_table(where(w, :a => (a -> [missing])), none)
+    @test same_table(where(w, tt -> [true]), w)
+    @test same_table(where(w, tt -> [false]), none)
+    @test same_table(where(w, tt -> [missing]), none)
+    @test same_table(where(w, :a => each(>(0)), tt -> true), w)
+    @test same_table(where(Table(; a = [5]), :a => (a -> [true])), Table(; a = [5]))
+    @test same_table(where(Table(; a = [5]), :a => (a -> [false])), Table(; a = Int[]))
     x = Table(; x = cm[NaN, 1.0, 2.0, missing])
     @test same_table(where(x, :x => each(isnan)), Table(; x = cm[NaN]))
     @test same_table(where(x, :x => each(>(0))), Table(; x = cm[1.0, 2.0]))
@@ -165,18 +173,38 @@ end
         whatif * "1 gave \"true\" of type String in row 1" * bool_fix
     @test msg(() -> where(w, :a => (a -> [true, false]))) == lenmsg(2)
     @test msg(() -> where(w, :a => (a -> Bool[]))) == lenmsg(0)
+    @test msg(() -> where(w, [:a, :c] => (a, c) -> [true, false, true])) == lenmsg(3)
+    @test msg(() -> where(w, tt -> [true, false])) == lenmsg(2, lenfn)
+    @test msg(() -> where(w, tt -> Bool[])) == lenmsg(0, lenfn)
+    @test msg(() -> where(w, :a => each(>(0)), tt -> [true, false])) ==
+        replace(lenmsg(2, lenfn), "condition 1" => "condition 2")
     @test msg(() -> where(5, :a)) == msg(() -> where(5))
     # values are checked also in rows already dropped
     @test msg(() -> where(w, tt -> false, tt -> 5)) ==
         whatif * "2 gave 5 of type Int64" * bool_fix
     @test msg(() -> where(w, :a => each(<(0)), :a => each(x -> x))) ==
         whatif * "2 gave 3 of type Int64 in row 1" * bool_fix
-    @test msg(() -> where(w, :a => (a -> [5]))) ==
+    @test msg(() -> where(w, tt -> [5])) ==
         whatif * "1 gave 5 of type Int64" * bool_fix
+    # a condition on columns gives one value per row
+    @test msg(() -> where(w, :a => (a -> sum(a) > 5))) == onemsg(1, true)
+    @test msg(() -> where(w, :a => (a -> [true]))) == onemsg(1, true)
+    @test msg(() -> where(w, :a => (a -> [false]))) == onemsg(1, false)
+    @test msg(() -> where(w, :a => (a -> [missing]))) == onemsg(1, missing)
+    @test msg(() -> where(w, :a => (a -> [5]))) == onemsg(1, 5)
+    @test msg(() -> where(w, :b => ==("a"))) == onemsg(1, false)
+    @test msg(() -> where(w, :c => !ismissing)) == onemsg(1, true)
+    @test msg(() -> where(w, [:a, :b] => (a, b) -> true)) == onemsg(1, true)
+    @test msg(() -> where(w, :a => each(>(0)), :b => ==("w"))) == onemsg(2, false)
+    @test msg(() -> where(w, tt -> true, :b => ==("w"))) == onemsg(2, false)
+    @test msg(() -> where(Table(; a = [5]), :a => (a -> true))) == onemsg(1, true, 1)
+    @test msg(() -> where(Table(; a = Int[]), :a => (a -> [true]))) == onemsg(1, true, 0)
+    @test msg(() -> w |> where(:b => ==("a"))) == onemsg(1, false)
+    @test msg(() -> where(Table(; f = [true, false]), :f => (f -> true))) ==
+        onemsg(1, true, 2)
     @test msg(() -> where(Table(; a = Int[]), :a => (a -> [true, false]))) ==
         "where: a condition has the wrong length. Got condition 1 has 2 rows, " *
-        "the table has 0. Return one true or false per row, or a single one for " *
-        "every row."
+        "the table has 0. Return one value per row, or use :x => each(f)."
     check_input_unchanged(x -> where(x, :k), Table(; k = [true, false], i = [1, 2]))
 end
 
@@ -462,13 +490,20 @@ end
         ([1, 1, 2, 3, 3], 3)
     @test TableOps._codes(Int[]) == (Int[], 0)
     @test TableOps._codes([missing, missing]) == ([1, 1], 1)
-    @test @inferred(TableOps._combine([1, 2, 1], [1, 1, 2], 2)) == ([1, 2, 3], 3)
-    @test TableOps._combine([1, 1, 2, 2], [1, 1, 1, 1], 1) == ([1, 1, 2, 2], 2)
+    @test @inferred(TableOps._combine([1, 2, 1], [1, 1, 2])) == ([1, 2, 3], 3)
+    @test TableOps._combine([1, 1, 2, 2], [1, 1, 1, 1]) == ([1, 1, 2, 2], 2)
     # the pairs (1, 23) and (12, 3) must stay apart
-    @test @inferred(TableOps._combine([1, 12, 1, 12], [23, 3, 23, 3], 23)) ==
+    @test @inferred(TableOps._combine([1, 12, 1, 12], [23, 3, 23, 3])) ==
         ([1, 2, 1, 2], 2)
-    @test TableOps._combine([1, 2, 1], [1, 2, 3], 3) == ([1, 2, 3], 3)
-    @test TableOps._combine([2, 1, 2], [1, 3, 1], 3) == ([1, 2, 1], 2)
+    @test TableOps._combine([1, 2, 1], [1, 2, 3]) == ([1, 2, 3], 3)
+    @test TableOps._combine([2, 1, 2], [1, 3, 1]) == ([1, 2, 1], 2)
+    # no arithmetic on codes: huge codes cannot wrap and collide
+    big_ = typemax(Int)
+    @test @inferred(TableOps._combine([big_, 1, big_], [big_, big_, big_])) ==
+        ([1, 2, 1], 2)
+    @test TableOps._combine([big_ - 1, big_, 2], [2, 1, big_]) == ([1, 2, 3], 3)
+    # these pairs shared a key when (a - 1) * nb + b wrapped
+    @test TableOps._combine([1, 3], [5, 7]) == ([1, 2], 2)
     @test @inferred(TableOps._firstrows(AbstractVector[[1, 1, 2], ["a", "a", "b"]])) ==
         [1, 3]
     @test @inferred(TableOps._firstrows(AbstractVector[Int[]])) == Int[]
@@ -680,6 +715,8 @@ end
         @test msg(() -> v(d; n = missing)) == n1(name, missing)
         @test msg(() -> v(d; n = "2")) == n1(name, "\"2\"")
         @test msg(() -> v(d)) == "$name: n is required. Got no n. " *
+            "Write, for example, n = 3."
+        @test msg(() -> v(3)) == "$name: n is required. Got no n. " *
             "Write, for example, n = 3."
         @test msg(() -> v(; n = nothing)) == msg(() -> v(d))
         @test msg(() -> v(; n = -1)) == n1(name, -1)

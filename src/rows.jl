@@ -23,14 +23,17 @@ Keep the rows of `t` for which every condition is `true`. A condition is a
 
 `true` keeps a row; `false` and `missing` drop it, as SQL `WHERE` does. So
 `!(x == 1)` also drops the rows where `x` is `missing`. Conditions are
-combined with AND, and each one sees the whole table. A single value, or a
-vector of length 1, applies to every row; any other length is an error, and
-so is a value that is not `Bool` or `missing`. With no conditions the table
-is returned as it is.
+combined with AND, and each one sees the whole table. A condition on columns
+(`:flag`, `:col => f`, `[:a, :b] => f`, `:col => each(f)`) must give one
+value per row; a single value is an error, so `:x => ==(1)`, which compares
+the whole column, must be written `:x => each(==(1))`. Only a function of
+the table may give a single value, or a vector of length 1, for every row.
+Any other length is an error, and so is a value that is not `Bool` or
+`missing`. With no conditions the table is returned as it is. Otherwise the
+result never shares columns with the input.
 
-The result never shares columns with the input. Conditions are positional;
-to add a column use [`mutate`](@ref). The form `where (x)`, with a space,
-does not parse.
+Conditions are positional; to add a column use [`mutate`](@ref). The form
+`where (x)`, with a space, does not parse.
 
 # Examples
 ```jldoctest
@@ -80,18 +83,21 @@ _where(t::Table, specs::Vector{ColSpec})::Table =
 function _where_rows(t::Table, specs::Vector{ColSpec})::Vector{Int}
     keep = trues(nrow(t))
     for (k, s) in enumerate(specs)
-        _andcond!(keep, _run(s, t, :where), k)
+        _andcond!(keep, _run(s, t, :where), k, isempty(s.inputs))
     end
     findall(keep)
 end
 
 # The call into _and! is the barrier for the typed loop.
-function _andcond!(keep::AbstractVector{Bool}, r, k::Int)
+function _andcond!(keep::AbstractVector{Bool}, r, k::Int, whole::Bool)
     n = length(keep)
     if r isa AbstractVector
         length(r) == n && return _and!(keep, r, k)
-        length(r) == 1 || _badcondlength(k, length(r), n)
+        length(r) == 1 || _badcondlength(k, length(r), n, whole)
+        whole || _onepercol(k, r[1], n)
         r = r[1]
+    else
+        whole || _onepercol(k, r, n)
     end
     r === true && return keep
     (r === false || r === missing) && return fill!(keep, false)
@@ -114,10 +120,17 @@ function _notbool(k::Int, x, i::Union{Int,Nothing})
         "Return Bool values, for example :x => each(>(1)).")
 end
 
-_badcondlength(k::Int, m::Int, n::Int) = _argerror(:where,
+_onepercol(k::Int, x, n::Int) = _argerror(:where,
+    "a condition on columns must give one value per row",
+    Text("condition $k gave $(_fmt_value(x)) for $n $(n == 1 ? "row" : "rows")"),
+    "Write :x => each(f) to test each value, or a function of the table " *
+    "such as t -> … for one value for the whole table.")
+
+_badcondlength(k::Int, m::Int, n::Int, whole::Bool) = _argerror(:where,
     "a condition has the wrong length",
     Text("condition $k has $m rows, the table has $n"),
-    "Return one true or false per row, or a single one for every row.")
+    whole ? "Return one true or false per row, or a single one for every row." :
+        "Return one value per row, or use :x => each(f).")
 
 struct Desc
     name::Symbol
@@ -303,11 +316,11 @@ function _codes(col::AbstractVector{T}) where {T}
     codes, length(d)
 end
 
-function _combine(a::Vector{Int}, b::Vector{Int}, nb::Int)
-    d = Dict{Int,Int}()
+function _combine(a::Vector{Int}, b::Vector{Int})
+    d = Dict{Tuple{Int,Int},Int}()
     out = similar(a)
     for i in eachindex(a)
-        out[i] = get!(d, (a[i] - 1) * nb + b[i], length(d) + 1)
+        out[i] = get!(d, (a[i], b[i]), length(d) + 1)
     end
     out, length(d)
 end
@@ -316,8 +329,8 @@ end
 function _firstrows(cols::Vector{AbstractVector})
     codes, k = _codes(cols[1])
     for j in 2:length(cols)
-        c, nc = _codes(cols[j])
-        codes, k = _combine(codes, c, nc)
+        c, _ = _codes(cols[j])
+        codes, k = _combine(codes, c)
     end
     rows = Vector{Int}(undef, k)
     seen = 0
@@ -437,7 +450,8 @@ julia> pull(t |> slice_head(; n = 1), :b)
 ```
 """
 function slice_head(t; n = nothing)
-    _slice_head(_table(t, :slice_head), _checkn(:slice_head, n))
+    k = _checkn(:slice_head, n)
+    _slice_head(_table(t, :slice_head), k)
 end
 function slice_head(; n = nothing)
     k = _checkn(:slice_head, n)
@@ -472,7 +486,8 @@ julia> pull(t |> slice_tail(; n = 1), :b)
 ```
 """
 function slice_tail(t; n = nothing)
-    _slice_tail(_table(t, :slice_tail), _checkn(:slice_tail, n))
+    k = _checkn(:slice_tail, n)
+    _slice_tail(_table(t, :slice_tail), k)
 end
 function slice_tail(; n = nothing)
     k = _checkn(:slice_tail, n)
@@ -647,8 +662,8 @@ Without replacement (the default) every row is drawn at most once, using a
 partial shuffle of the row numbers, and `n` may not exceed the number of rows;
 a larger `n` is an error, so that a sample is never quietly smaller than
 asked. With `replace = true` each row is drawn independently, so a row can come
-back and `n` may exceed the number of rows, but an `n` that is larger than
-the memory of the machine could hold is an error. A table with no rows
+back and `n` may exceed the number of rows, but an `n` too large for
+the machine's memory is an error. A table with no rows
 can only be sampled with `n = 0`, which gives no rows and keeps the column
 types.
 
