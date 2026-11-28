@@ -55,3 +55,11 @@ slice_min
 slice_max
 slice_sample
 ```
+
+## Grouping
+
+```@docs
+GroupedTable
+group_by
+ungroup
+```

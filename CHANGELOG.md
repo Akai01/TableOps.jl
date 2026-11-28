@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `group_by`, `ungroup` and `GroupedTable`: the group index is computed once;
+  groups are sorted by key (`sort = false` keeps first appearance), `missing` is
+  one group, last; printing shows the number of groups and the keys.
 - `slice_sample`: a reproducible random sample of rows; `rng` is required,
   `replace = true` samples with replacement, and without replacement an `n`
   larger than the table is an error.

@@ -154,3 +154,191 @@ function encode_keys(cols::Vector{AbstractVector}; sort::Bool)
     end
     sort ? _sortgroups(cols, codes, k, firsts) : (codes, k, firsts)
 end
+
+"""
+    GroupedTable
+
+A table that remembers its groups, made by [`group_by`](@ref). It holds the parent
+table, the group columns and a group index computed once, so a verb never encodes
+the keys again. It is a Tables.jl table with the rows of the parent, in the order of
+the parent.
+
+The index lists the rows group by group, and groups are sorted by key
+(`missing` last) unless `group_by(t, ...; sort = false)` keeps the order of first
+appearance. Verbs treat a grouped table like this:
+
+| Verb | Result |
+|---|---|
+| `select` | grouped; every group column must stay |
+| `rename` | grouped; a renamed group column is renamed in the keys |
+| `relocate` | grouped |
+| `pull` | the column of the parent |
+| `mutate` | grouped; runs per group; a group column cannot be changed |
+| `where`, `distinct`, `slice*` | grouped; run per group |
+| `arrange` | grouped; `by_group = true` sorts by group first |
+| `summarize`, `tally` | a plain `Table` with one row per group |
+| `group_by` | grouped; replaces the grouping |
+| `ungroup`, `as_table` | the parent table |
+
+`gt.col` returns a column of the parent, whatever the column is called. Columns
+are shared with the parent, so changing a key column in place afterwards makes the
+grouping stale; `copy` the table first if that can happen.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> gt = group_by(Table(; g = ["b", "a", "b"], x = [1, 2, 3]), :g);
+
+julia> gt isa GroupedTable
+true
+
+julia> nrow(gt), gt.x
+(3, [1, 2, 3])
+```
+"""
+struct GroupedTable{P<:AbstractTable} <: AbstractTable
+    parent::P
+    keys::Vector{Symbol}
+    index::GroupIndex
+end
+
+_nokeys() = _argerror(:group_by, "no columns picked", Text("an empty selection"),
+    "Name at least one column, for example group_by(t, :a); " *
+    "to summarize the whole table leave out group_by.")
+
+_noorder(verb::Symbol, name::Symbol, col::AbstractVector) = _argerror(verb,
+    "a group key has no order", Text("$name with element type $(eltype(col))"),
+    "Groups are sorted by key, and isless cannot compare these values; " *
+    "use sort = false for the order of first appearance, or convert the column first.")
+
+"""
+    group_by(t, picks...; sort = true)
+    group_by(picks...; sort = true)
+
+Group the rows of `t` by the columns that `picks` pick, and return a
+[`GroupedTable`](@ref). A pick is any column picker (see [`resolve`](@ref)); picks
+are taken in order and a column picked twice counts once. The group index is
+computed once and kept in the result.
+
+Groups are sorted by key, as `arrange` sorts: `missing` is one group and comes last,
+`NaN` is one group, and `-0.0` and `0.0` are one group. `sort = false` keeps the groups
+in order of first appearance, and is the only way to group by a column whose values
+`isless` cannot compare. A vector or tuple cell that holds `-0.0` differs from one that
+holds `0.0`. Picking no column is an error: to treat the whole table as one group, leave
+out `group_by`.
+
+`group_by` on a grouped table replaces the grouping: `group_by(gt, :b)` equals
+`group_by(ungroup(gt), :b)`. To add a key, name all of them. The second form returns a
+function of a table, for use with `|>`.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> t = Table(; g = ["b", "a", "b"], x = [1, 2, 3]);
+
+julia> gt = group_by(t, :g);
+
+julia> nrow(gt), gt.x
+(3, [1, 2, 3])
+
+julia> (t |> group_by(:g; sort = false)) isa GroupedTable
+true
+```
+"""
+function group_by(x, rest...; sort = true)
+    s = _checkflag(:group_by, :sort, sort)
+    _istable(x) && return _group_by(_table(x, :group_by), rest, s)
+    picks = _pickers(:group_by, x, rest, "pickers such as group_by(:a, :b)")
+    t -> _group_by(_table(t, :group_by), picks, s)
+end
+
+group_by(; sort = true) = (_checkflag(:group_by, :sort, sort); _nokeys())
+
+function _group_by(t::Table, picks::Tuple, sort::Bool)::GroupedTable{Table}
+    names = _pickall(:group_by, picks, t)
+    isempty(names) && _nokeys()
+    cols = AbstractVector[_column(t, n, :group_by) for n in names]
+    if sort
+        for (n, c) in zip(names, cols)
+            _hasorder(c) || _noorder(:group_by, n, c)
+        end
+    end
+    codes, k, _ = encode_keys(cols; sort)
+    GroupedTable(t, names, GroupIndex(codes, k))
+end
+
+_group_by(gt::GroupedTable, picks::Tuple, sort::Bool) =
+    _group_by(getfield(gt, :parent), picks, sort)
+
+"""
+    ungroup(gt)
+    ungroup()
+
+The parent table of the grouped table `gt`. A table that is not grouped is returned as
+a `Table`, so generic code can call `ungroup` without checking. `ungroup()` is the
+pipe form: `gt |> ungroup` works too.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> t = Table(; g = ["b", "a", "b"], x = [1, 2, 3]);
+
+julia> ungroup(group_by(t, :g)) === t
+true
+
+julia> (group_by(t, :g) |> ungroup) === t
+true
+```
+"""
+ungroup(x::GroupedTable) = getfield(x, :parent)
+ungroup(x) = _table(x, :ungroup)
+ungroup() = ungroup
+
+as_table(gt::GroupedTable) = getfield(gt, :parent)
+
+nrow(gt::GroupedTable)::Int = nrow(getfield(gt, :parent))
+ncol(gt::GroupedTable)::Int = ncol(getfield(gt, :parent))
+Base.names(gt::GroupedTable) = names(getfield(gt, :parent))
+Base.getproperty(gt::GroupedTable, name::Symbol) =
+    _column(getfield(gt, :parent), name, :getproperty)
+Base.propertynames(gt::GroupedTable, private::Bool = false) =
+    propertynames(getfield(gt, :parent))
+
+Tables.istable(::Type{<:GroupedTable}) = true
+Tables.columnaccess(::Type{<:GroupedTable}) = true
+Tables.columns(gt::GroupedTable) = getfield(gt, :parent)
+Tables.getcolumn(gt::GroupedTable, i::Int) = Tables.getcolumn(getfield(gt, :parent), i)
+Tables.getcolumn(gt::GroupedTable, name::Symbol) =
+    Tables.getcolumn(getfield(gt, :parent), name)
+Tables.columnnames(gt::GroupedTable) = Tables.columnnames(getfield(gt, :parent))
+Tables.schema(gt::GroupedTable) = Tables.schema(getfield(gt, :parent))
+
+# The first row of a group is the smallest row of it.
+function _grouplabel(gt::GroupedTable, g::Int)::String
+    ix = getfield(gt, :index)
+    i = ix.perm[ix.starts[g]]
+    p = getfield(gt, :parent)
+    join(("$(_kwname(k)) = $(_fmt_value(_column(p, k, :group_by)[i]))"
+          for k in getfield(gt, :keys)), ", ")
+end
+
+function _header(gt::GroupedTable)::String
+    k = getfield(getfield(gt, :index), :ngroups)
+    by = join((_escape(String(n)) for n in getfield(gt, :keys)), ", ")
+    "GroupedTable: $k $(k == 1 ? "group" : "groups") by $by"
+end
+
+Base.show(io::IO, gt::GroupedTable) = print(io, _header(gt))
+
+function Base.show(io::IO, m::MIME"text/plain", gt::GroupedTable)
+    println(io, _header(gt))
+    show(io, m, getfield(gt, :parent))
+end
+
+function glimpse(io::IO, gt::GroupedTable)
+    println(io, _header(gt))
+    glimpse(io, getfield(gt, :parent))
+end

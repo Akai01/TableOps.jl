@@ -1,4 +1,5 @@
 using Test, TableOps, StableRNGs
+import Tables
 isdefined(@__MODULE__, :same_table) || include("checks.jl")
 gf(x, f) = getfield(x, f)
 
@@ -183,4 +184,145 @@ end
     @test TableOps._hasorder(Union{}[])
     @test !TableOps._hasorder(Any[1, 2])
     @test !TableOps._hasorder(ComplexF64[1.0 + 0im])
+end
+
+t = Table(; store = ["B", "A", "B", "A", "C"], v = [1, 2, 3, 4, 5],
+            flag = [true, false, true, true, false])
+u = Table(; var"unit price" = [1.5, 2.5, 1.5], 名前 = ["x", "y", "x"])
+c = Table(; c = [1 + 2im, 3 + 4im, 1 + 2im])
+
+@testset "group_by" begin
+    gt = group_by(t, :store)
+    @test gt isa GroupedTable && gf(gt, :parent) === t && gf(gt, :keys) == [:store]
+    ix = gf(gt, :index)
+    @test gf(ix, :codes) == [2, 1, 2, 1, 3] && gf(ix, :perm) == [2, 4, 1, 3, 5]
+    @test gf(ix, :starts) == [1, 3, 5, 6] && gf(ix, :ngroups) == 3
+    ix = gf(group_by(t, :store; sort = false), :index)           # B, A, C
+    @test gf(ix, :codes) == [1, 2, 1, 2, 3] && gf(ix, :perm) == [1, 3, 2, 4, 5]
+    g2 = group_by(t, :store, :flag)          # (A,false) (A,true) (B,true) (C,false)
+    ix = gf(g2, :index)
+    @test gf(ix, :codes) == [3, 1, 3, 2, 4] && gf(ix, :perm) == [2, 4, 1, 3, 5]
+    @test gf(ix, :starts) == [1, 2, 3, 5, 6] && gf(g2, :keys) == [:store, :flag]
+    # pickers, strings, repeats, vectors, pick order
+    @test gf(group_by(t, startswith("s")), :keys) == [:store]
+    @test gf(group_by(t, "store", "flag"), :keys) == [:store, :flag]
+    @test gf(group_by(t, :store, :store), :keys) == [:store]
+    @test gf(group_by(t, [:flag, :store]), :keys) == [:flag, :store]
+    @test gf(group_by(t, everything()), :keys) == [:store, :v, :flag]
+    @test gf(group_by(t, except(:v)), :keys) == [:store, :flag]
+    # group_by on a grouped table replaces the grouping
+    r = group_by(gt, :flag)
+    @test gf(r, :keys) == [:flag] && gf(r, :parent) === t
+    @test same_table(r, group_by(t, :flag))
+    # missing last; -0.0 one group; NaN one group
+    m = Table(; k = um(Int)[2, missing, 1, missing])
+    @test gf(gf(group_by(m, :k), :index), :codes) == [2, 3, 1, 3]
+    z = Table(; k = [0.0, -0.0, NaN, NaN, 1.0])
+    @test gf(gf(group_by(z, :k), :index), :ngroups) == 3
+    # no rows, no columns, one row, all missing, names
+    z0 = group_by(Table(; a = Int[], s = String[]), :a)
+    @test gf(gf(z0, :index), :ngroups) == 0 && gf(gf(z0, :index), :starts) == [1]
+    @test gf(gf(group_by(Table(; a = [1]), :a), :index), :ngroups) == 1
+    @test gf(gf(group_by(Table(; a = [missing, missing]), :a), :index), :ngroups) == 1
+    @test gf(group_by(u, Symbol("unit price"), "名前"), :keys) ==
+        [Symbol("unit price"), :名前]
+    kc = Table(; keys = [1, 1, 2], parent = ["a", "b", "c"])  # field names as columns
+    @test group_by(kc, :keys).keys == [1, 1, 2] &&
+        group_by(kc, :keys).parent == ["a", "b", "c"]
+    # unsortable keys: fine for sort = false
+    @test gf(gf(group_by(c, :c; sort = false), :index), :ngroups) == 2
+    # forms, input unchanged, foreign input
+    @test same_table(check_forms_agree(group_by, t, :store), group_by(t, :store))
+    check_input_unchanged(x -> group_by(x, :store), t)
+    @test same_table(t |> group_by(:store), group_by(t, :store))
+    @test gf(group_by((a = [1, 1, 2],), :a), :parent) isa Table
+    src = [1, 1, 2]
+    fg = group_by((a = src,), :a)
+    @test getfield(gf(fg, :parent), :columns)[1] === src
+    pg = (a = src,) |> group_by(:a)
+    @test getfield(gf(pg, :parent), :columns)[1] === src
+    @test same_table(pg, fg)
+    pf = t |> group_by(:store; sort = false)
+    @test same_table(pf, group_by(t, :store; sort = false))
+    @test gf(gf(pf, :index), :codes) == [1, 2, 1, 2, 3]
+    # errors
+    @test msg(() -> group_by(t)) ==
+        "group_by: no columns picked. Got an empty selection. Name at least one " *
+        "column, for example group_by(t, :a); to summarize the whole table leave " *
+        "out group_by."
+    @test msg(() -> group_by(t, startswith("zz"))) == msg(() -> group_by(t))
+    @test msg(() -> group_by()) == msg(() -> group_by(t))
+    @test msg(() -> group_by(t, :zz)) ==
+        "group_by: column not found. Got :zz. Available columns: :store, :v, :flag."
+    @test msg(() -> group_by(5)) ==
+        "group_by: the first argument is neither a table nor a column picker. " *
+        "Got 5. Pass a table, or pickers such as group_by(:a, :b) for the pipe form."
+    @test msg(() -> group_by(t, :store; sort = 1)) ==
+        "group_by: sort must be true or false. Got 1. Write sort = true or sort = false."
+    @test msg(() -> group_by(:store; sort = 1)) ==
+        msg(() -> group_by(t, :store; sort = 1))
+    @test msg(() -> group_by(; sort = 1)) == msg(() -> group_by(t, :store; sort = 1))
+    @test msg(() -> group_by(t, :store => sum)) ==
+        "group_by: not a column picker. Got :store => sum. Use a name, a vector " *
+        "of names, a predicate such as startswith(\"a\") or contains(r\"^q\"), " *
+        "everything(), of_type(T) or except(...)."
+    noorder(n, T) = "group_by: a group key has no order. Got $n with element type " *
+        "$T. Groups are sorted by key, and isless cannot compare these values; use " *
+        "sort = false for the order of first appearance, or convert the column first."
+    @test msg(() -> group_by(c, :c)) == noorder("c", "Complex{Int64}")
+    @test msg(() -> group_by(Table(; m = Any[1, "a"]), :m)) == noorder("m", "Any")
+    @test msg(() -> group_by(Table(), :a)) ==
+        "group_by: column not found. Got :a. The table has no columns."
+    @test msg(() -> group_by(Table(), everything())) == msg(() -> group_by(t))
+end
+
+@testset "GroupedTable behaves as a table" begin
+    gt = group_by(t, :store)
+    @test ungroup(gt) === t && ungroup(t) === t && (gt |> ungroup) === t
+    @test ungroup()(gt) === t && as_table(gt) === t
+    @test ungroup((a = [1],)) isa Table
+    @test nrow(gt) == 5 && ncol(gt) == 3 && names(gt) == [:store, :v, :flag]
+    @test gt.v == [1, 2, 3, 4, 5] && propertynames(gt) == (:store, :v, :flag)
+    @test msg(() -> gt.zz) ==
+        "getproperty: column not found. Got :zz. Available columns: :store, :v, :flag."
+    @test msg(() -> ungroup(5)) ==
+        "ungroup: input is not a Tables.jl table. Got Int64. Pass a NamedTuple of " *
+        "vectors, a vector of NamedTuples or another Tables.jl table; collect a " *
+        "generator first: Table(collect(x))."
+    @test Tables.istable(gt) && Tables.columnaccess(typeof(gt))
+    @test Tables.columntable(gt) == Tables.columntable(t)
+    @test isequal(Table(gt), t) && Tables.schema(gt) == Tables.schema(t)
+    @test Tables.getcolumn(gt, 2) === t.v && Tables.getcolumn(gt, :v) === t.v
+    @test Tables.columnnames(gt) == Tables.columnnames(t) == [:store, :v, :flag]
+    @test Tables.schema(gt).names == (:store, :v, :flag)
+    @test Tables.schema(gt).types == (String, Int64, Bool)
+    plain(x; size = (24, 80)) = (b = IOBuffer();
+        show(IOContext(b, :displaysize => size, :limit => true), MIME"text/plain"(), x);
+        String(take!(b)))
+    a = group_by(Table(; a = [1, 1, 2]), :a)
+    @test plain(a) ==
+        "GroupedTable: 2 groups by a\n3×1 Table\n     a\n Int64\n ─────\n" *
+        "     1\n     1\n     2"
+    @test sprint(show, a) == "GroupedTable: 2 groups by a"
+    @test sprint(show, group_by(Table(; a = [1]), :a)) == "GroupedTable: 1 group by a"
+    @test sprint(show, group_by(Table(; a = Int[]), :a)) == "GroupedTable: 0 groups by a"
+    @test sprint(show, group_by(t, :store, :flag)) ==
+        "GroupedTable: 4 groups by store, flag"
+    @test startswith(plain(group_by(u, Symbol("unit price"))),
+        "GroupedTable: 2 groups by unit price")
+    io = IOBuffer(); glimpse(io, a)
+    @test String(take!(io)) ==
+        "GroupedTable: 2 groups by a\n3×1 Table\n a  Int64  1, 1, 2\n"
+    check_grouped_input_unchanged(g -> (nrow(g); plain(g); g.v), gt)
+    @test TableOps._grouplabel(gt, 1) == "store = \"A\""
+    @test TableOps._grouplabel(group_by(t, :store, :flag), 3) ==
+        "store = \"B\", flag = true"
+    @test TableOps._grouplabel(group_by(u, Symbol("unit price")), 2) ==
+        "var\"unit price\" = 2.5"
+    @test @inferred(TableOps._grouplabel(gt, 1)) isa String
+    mk = group_by(Table(; k = um(Int)[1, missing, 1]), :k)
+    @test TableOps._grouplabel(mk, 2) == "k = missing"
+    en = group_by(Table(; (Symbol("a\nb") => [1, 1],)...), Symbol("a\nb"))
+    @test sprint(show, en) == "GroupedTable: 1 group by a\\nb"
+    @test TableOps._grouplabel(en, 1) == "var\"a\nb\" = 1"
 end

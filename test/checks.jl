@@ -3,6 +3,14 @@ using Test, TableOps
 msg(f) = try f(); nothing catch e e isa ArgumentError ? e.msg : rethrow() end
 
 function same_table(a, b)
+    (a isa TableOps.GroupedTable) == (b isa TableOps.GroupedTable) || return false
+    if a isa TableOps.GroupedTable
+        getfield(a, :keys) == getfield(b, :keys) || return false
+        ia, ib = getfield(a, :index), getfield(b, :index)
+        all(f -> getfield(ia, f) == getfield(ib, f), fieldnames(TableOps.GroupIndex)) ||
+            return false
+        return same_table(getfield(a, :parent), getfield(b, :parent))
+    end
     na, nb = getfield(a, :names), getfield(b, :names)
     na == nb || return false
     ca, cb = getfield(a, :columns), getfield(b, :columns)
@@ -49,4 +57,16 @@ function check_concrete_eltypes(t)
     bad = [n for (n, c) in zip(getfield(t, :names), getfield(t, :columns))
            if !is_concrete_eltype(eltype(c))]
     @test bad == Symbol[]
+end
+
+function check_grouped_input_unchanged(f, gt)
+    snap = snapshot(getfield(gt, :parent))
+    ix = getfield(gt, :index)
+    saved = map(n -> copy(getfield(ix, n)), (:codes, :perm, :starts))
+    keys = copy(getfield(gt, :keys))
+    y = f(gt)
+    @test unchanged(getfield(gt, :parent), snap)
+    @test getfield(gt, :keys) == keys
+    @test map(n -> getfield(ix, n), (:codes, :perm, :starts)) == saved
+    return y
 end
