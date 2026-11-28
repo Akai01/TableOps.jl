@@ -297,7 +297,7 @@ ungroup(x::GroupedTable) = getfield(x, :parent)
 ungroup(x) = _table(x, :ungroup)
 ungroup() = ungroup
 
-# Rows did not change, so the index is shared.
+# Index and keys are shared: nothing mutates them.
 _rewrap(gt::GroupedTable, parent::Table, keys::Vector{Symbol}) =
     GroupedTable(parent, keys, getfield(gt, :index))
 
@@ -326,7 +326,7 @@ end
 
 _relocate(gt::GroupedTable, picks::Tuple, before, after)::GroupedTable =
     _rewrap(gt, _relocate(getfield(gt, :parent), picks, before, after),
-            copy(getfield(gt, :keys)))
+            getfield(gt, :keys))
 
 _pull(gt::GroupedTable, col)::AbstractVector = _pull(getfield(gt, :parent), col)
 
@@ -374,4 +374,102 @@ end
 function glimpse(io::IO, gt::GroupedTable)
     println(io, _header(gt))
     glimpse(io, getfield(gt, :parent))
+end
+
+_grplabel(::Nothing) = ""
+_grplabel(grp::Tuple{GroupedTable,Int}) = _grouplabel(grp[1], grp[2])
+
+function _gsorted(t::Table, gi::GroupIndex, names::Vector{Symbol},
+                  verb::Symbol = :mutate)::Table
+    cols = AbstractVector[_gather(_column(t, n, verb), gi.perm) for n in names]
+    _newtable(names, cols)
+end
+
+# A function of the table needs every column.
+function _needed(specs::Vector{ColSpec}, t::Table)::Vector{Symbol}
+    out = Symbol[]
+    for s in specs
+        if !isempty(s.inputs)
+            append!(out, s.inputs)
+        elseif !(s.f isa Returns)
+            return copy(getfield(t, :names))
+        end
+    end
+    unique(out)
+end
+
+# Shares names and lookup: no Dict per group.
+function _window(st::Table, a::Int, b::Int)::Table
+    cols = AbstractVector[view(c, a:b) for c in getfield(st, :columns)]
+    Table(getfield(st, :names), cols, getfield(st, :lookup))
+end
+
+function _rungroup(s::ColSpec, st::Table, a::Int, b::Int, verb::Symbol)
+    isempty(s.inputs) && return s.f isa Returns ? s.f(nothing) : s.f(_window(st, a, b))
+    s.f(AbstractVector[view(_column(st, c, verb), a:b) for c in s.inputs]...)
+end
+
+_groupvec(verb::Symbol, name::Symbol, r, m::Int, grp)::Vector =
+    _finish(verb, name, r, m, false, grp)
+
+function _fillparts(::Type{T}, parts::Vector{Vector},
+                    starts::Vector{Int})::Vector{T} where {T}
+    out = Vector{T}(undef, starts[end] - 1)
+    for (g, p) in enumerate(parts)
+        copyto!(out, starts[g], p)
+    end
+    out
+end
+
+function _unify(verb::Symbol, name::Symbol, parts::Vector{Vector},
+                gt::GroupedTable)::Vector
+    S, at, miss = Union{}, 0, false
+    for (g, p) in enumerate(parts)
+        T = eltype(p)
+        miss |= Missing <: T
+        U = nonmissingtype(T)
+        U === Union{} && continue
+        if S === Union{}
+            S, at = U, g
+        elseif U !== S
+            _argerror(verb, "a column mixes element types",
+                Text("$name holds $S in group $(_grplabel((gt, at))) and " *
+                     "$U in group $(_grplabel((gt, g)))"),
+                "Give the column one element type, for example by converting the values.")
+        end
+    end
+    T = S === Union{} ? Missing : miss ? Union{Missing,S} : S
+    _fillparts(T, parts, getfield(getfield(gt, :index), :starts))
+end
+
+# Function barrier: s has a concrete type in here.
+function _mutparts(s::ColSpec, st::Table, gt::GroupedTable)::Vector{Vector}
+    gi = getfield(gt, :index)
+    parts = Vector{Vector}(undef, gi.ngroups)
+    for g in 1:gi.ngroups
+        a, b = gi.starts[g], gi.starts[g + 1] - 1
+        r = _rungroup(s, st, a, b, :mutate)
+        parts[g] = _groupvec(:mutate, s.name, r, b - a + 1, (gt, g))
+    end
+    parts
+end
+
+function _mutate(gt::GroupedTable, specs::Vector{ColSpec})::GroupedTable
+    keys = getfield(gt, :keys)
+    for s in specs
+        s.name in keys && _argerror(:mutate, "a group column cannot be changed", s.name,
+            "Changing it would move rows between groups; call ungroup first, " *
+            "and group_by again afterwards.")
+    end
+    gi = getfield(gt, :index)
+    t = getfield(gt, :parent)
+    # No groups means no rows: use the plain path.
+    gi.ngroups == 0 && return _rewrap(gt, _mutate(t, specs), keys)
+    back = invperm(gi.perm)
+    for s in specs
+        st = _gsorted(t, gi, _needed(ColSpec[s], t))
+        v = _unify(:mutate, s.name, _mutparts(s, st, gt), gt)
+        t = _setcolumn(t, s.name, _gather(v, back))
+    end
+    _rewrap(gt, t, keys)
 end

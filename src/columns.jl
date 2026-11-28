@@ -299,6 +299,22 @@ A specification without a name, such as `mutate(t, :a => sum)`, is an error.
 A table with no columns has no rows. The second form returns a function of
 a table, for use with `|>`.
 
+# Grouped tables
+
+On a [`GroupedTable`](@ref) every specification, a constant or a vector included,
+is evaluated once per group, in group order. A column function gets views of the
+group's rows (`SubArray`s; `collect` one if you need a `Vector`), a function of
+the table gets a `Table` of those views; they are views of copies, so changing
+them does not change the table. A result of length 1 is repeated for the group,
+any other length must be the size of the group (a vector value too: with groups
+of equal size it is repeated in every group), and later specifications see
+earlier results. The result is grouped by the same index. A group column cannot
+be changed. The results of all groups must have one element type (plus `missing`
+if any group has it), else it is an error. If the element type of every group's
+result is `Missing`, the column is a `Vector{Missing}`. A grouped table with no rows has
+no groups: each specification then runs once on the empty columns, as on a table
+with no rows, and a replaced column keeps its type.
+
 # Examples
 ```jldoctest
 julia> using TableOps
@@ -319,6 +335,14 @@ julia> pull(mutate(t; region = "EU"), :region)
 2-element Vector{String}:
  "EU"
  "EU"
+
+julia> gt = group_by(Table(; g = ["b", "a", "b"], x = [1, 2, 3]), :g);
+
+julia> pull(mutate(gt; total = :x => cumsum), :total)
+3-element Vector{Int64}:
+ 1
+ 2
+ 4
 ```
 """
 function mutate(x, rest...; kw...)
@@ -339,20 +363,24 @@ end
 
 function _mutate(t::Table, specs::Vector{ColSpec})::Table
     for s in specs
-        t = _setcolumn(t, s.name, _finish(:mutate, s.name, _run(s, t, :mutate), t))
+        cols = getfield(t, :columns)
+        v = _finish(:mutate, s.name, _run(s, t, :mutate), nrow(t), isempty(cols))
+        any(c -> c === v || Base.mightalias(c, v), cols) && (v = copy(v))
+        t = _setcolumn(t, s.name, v)
     end
     t
 end
 
-function _finish(verb::Symbol, name::Symbol, r, t::Table)::Vector
-    n = nrow(t)
+# grp is (gt, g) inside a group, else nothing.
+function _finish(verb::Symbol, name::Symbol, r, n::Int, nocols::Bool,
+                 grp = nothing)::Vector
     v = _concrete(verb, name, _asvector(verb, name, r, n))
     nonmissingtype(eltype(v)) === Nothing && _nothing(verb, name)
     if length(v) != n
-        length(v) == 1 || _badlength(verb, name, length(v), t, n)
+        length(v) == 1 || _badlength(verb, name, length(v), n, nocols, grp)
         v = _recycle(v, n)
     end
-    any(c -> Base.mightalias(c, v), getfield(t, :columns)) ? copy(v) : v
+    v
 end
 
 function _asvector(verb::Symbol, name::Symbol, r, n::Int)::Vector
@@ -398,10 +426,11 @@ function _recycle(v::Vector{T}, n::Int)::Vector{T} where {T}
     out
 end
 
-_badlength(verb::Symbol, name::Symbol, len::Int, t::Table, n::Int) = _argerror(verb,
-    "a column has the wrong length", Text("$name has $len rows, the table has $n"),
-    isempty(getfield(t, :columns)) ?
-    "Build a table from vectors with Table(; name = vector)." :
+_badlength(verb::Symbol, name::Symbol, len::Int, n::Int, nocols::Bool, grp = nothing) =
+    _argerror(verb, "a column has the wrong length",
+    Text("$name has $len rows, the " *
+         (grp === nothing ? "table" : "group $(_grplabel(grp))") * " has $n"),
+    nocols ? "Build a table from vectors with Table(; name = vector)." :
     "Return a single value (repeated for every row) or exactly $n values.")
 
 function _setcolumn(t::Table, name::Symbol, v::Vector)::Table

@@ -349,6 +349,9 @@ end
     @test names(select(gt, everything())) == [:store, :v, :flag]
     @test msg(() -> select(gt, :v)) == keep
     @test gf(select(gt, :v; s = :store), :keys) == [:s]
+    @test gf(select(gt, :v; s = :store, store = :v), :keys) == [:s]
+    g2 = group_by(t, :store, :flag)
+    @test gf(select(g2, :v; flag = :store, store = :flag), :keys) == [:flag, :store]
     @test msg(() -> select(group_by(t, :store, :flag), :v, :flag)) == keep
     @test msg(() -> select(gt, :zz)) ==
         "select: column not found. Got :zz. Available columns: :store, :v, :flag."
@@ -432,4 +435,290 @@ end
     @test gf(rename(rename(q; k = Symbol("unit price")); var"unit price" = :k), :keys) ==
         [Symbol("unit price")]
     @test gf(select(q, "unit price"), :keys) == [Symbol("unit price")]
+    # no renames keeps the keys and the index
+    @test gf(rename(gt), :keys) == [:store] && gf(rename(gt), :index) === ix
+    @test names(rename(gt)) == names(t)
+    # a Unicode key renamed in select follows the rename
+    n = group_by(u, :名前)
+    r = select(n, k = :名前)
+    @test gf(r, :keys) == [:k] && gf(r, :index) === gf(n, :index) && names(r) == [:k]
+    r = select(n, Symbol("unit price"); 名 = :名前)
+    @test gf(r, :keys) == [:名] && names(r) == [Symbol("unit price"), :名]
+    @test msg(() -> select(n, Symbol("unit price"))) ==
+        "select: a group column would be removed. Got :名前. " *
+        "Keep it among the picks, or call ungroup first."
+    # the keys vector is shared, never copied or changed
+    @test gf(relocate(gt, :v), :keys) === gf(gt, :keys)
+end
+
+tg = Table(; g = ["b", "a", "b", "a", "b"], x = [1, 2, 3, 4, 5])
+gx = group_by(tg, :g)
+
+@testset "grouped mutate" begin
+    r = mutate(gx; cs = :x => cumsum)
+    @test r isa GroupedTable && getproperty(r, :cs) == [1, 2, 4, 6, 9]
+    @test eltype(r.cs) == Int && names(r) == [:g, :x, :cs]
+    @test gf(r, :index) === gf(gx, :index) && gf(r, :keys) == [:g]
+    @test gf(r, :keys) === gf(gx, :keys)
+    @test gf(gf(r, :parent), :columns)[2] === gf(tg, :columns)[2]
+    @test mutate(gx; d = :x => (x -> x .- sum(x))).d == [-8, -4, -6, -2, -4]
+    @test mutate(gx; m = :x => sum).m == [9, 6, 9, 6, 9]
+    @test mutate(gx; m = :x => maximum).m == [5, 4, 5, 4, 5]
+    @test mutate(gx; k = t -> nrow(t)).k == [3, 2, 3, 2, 3]
+    @test mutate(gx; k = t -> t.x[1]).k == [1, 2, 1, 2, 1]
+    @test mutate(gx; r = "EU").r == fill("EU", 5) && mutate(gx; c = 7).c == fill(7, 5)
+    @test eltype(mutate(gx; r = "EU").r) == String && eltype(mutate(gx; c = 7).c) == Int
+    @test mutate(gx; y = :x).y == tg.x
+    @test gf(gf(mutate(gx; y = :x), :parent), :columns)[3] !== tg.x
+    @test mutate(gx; s = :x => sum, e = [:x, :s] => (x, s) -> x .- s).e ==
+        [-8, -4, -6, -2, -4]
+    @test mutate(gx; x = :x => (x -> x .* 2)).x == [2, 4, 6, 8, 10]
+    @test names(mutate(gx; x = :x => (x -> x .* 2))) == [:g, :x]
+    @test mutate(gx; w = :x => (x -> Any[v for v in x])).w isa Vector{Int}
+    zm = mutate(gx; z = :x => (x -> sum(x) > 6 ? x : fill(missing, length(x))))
+    @test isequal(zm.z, [1, missing, 3, missing, 5]) && eltype(zm.z) == Union{Missing,Int}
+    @test mutate(gx; z = :x => (x -> sum(x) > 100 ? x : fill(missing, length(x)))).z isa
+        Vector{Missing}
+    @test mutate(gx) === gx
+    # the group order is not the table order
+    gu0 = group_by(tg, :g; sort = false)
+    @test mutate(gu0; cs = :x => cumsum).cs == [1, 2, 4, 6, 9]
+    @test mutate(gu0; f = :x => first).f == [1, 2, 1, 2, 1]
+    @test mutate(gx; f = :x => first).f == [1, 2, 1, 2, 1]
+    @test mutate(gx; r = :x => (x -> reverse(x))).r == [5, 4, 3, 2, 1]
+    # a result of length 1 is repeated for the group
+    @test mutate(gx; s = :x => (x -> [sum(x)])).s == [9, 6, 9, 6, 9]
+    @test mutate(gx; s = :x => (x -> (sum(x) > 6 ? [0] : x))).s == [0, 2, 0, 4, 0]
+    # missing keys and later specs
+    gm = group_by(Table(; k = um(Int)[1, missing, 1, missing], v = [10, 20, 30, 40]), :k)
+    @test mutate(gm; c = :v => cumsum).c == [10, 20, 40, 60]
+    # NaN key and NaN values
+    gn = group_by(Table(; k = [NaN, 1.0, NaN], v = [1.0, NaN, 3.0]), :k)
+    @test mutate(gn; c = :v => cumsum).c[[1, 3]] == [1.0, 4.0]
+    @test isnan(mutate(gn; c = :v => cumsum).c[2])
+    # an all-missing column and a missing value
+    am = Table(; k = [1, 1, 2], v = fill(missing, 3), w = um(Int)[1, missing, 3])
+    ga = group_by(am, :k)
+    @test mutate(ga; z = :v => (x -> x)).z isa Vector{Missing}
+    @test isequal(mutate(ga; z = :w => (x -> x)).z, [1, missing, 3])
+    @test eltype(mutate(ga; z = :w => (x -> x)).z) == Union{Missing,Int}
+    @test isequal(mutate(ga; z = :w => (x -> [coalesce(x[1], 0)])).z, [1, 1, 3])
+    @test eltype(mutate(ga; z = :w => (x -> [coalesce(x[1], 0)])).z) == Int
+    # two keys
+    g2 = group_by(t, :store, :flag)
+    @test mutate(g2; c = :v => cumsum).c == [1, 2, 4, 4, 5]
+    @test msg(() -> mutate(g2; store = 1)) ==
+        "mutate: a group column cannot be changed. Got :store. Changing it would move " *
+        "rows between groups; call ungroup first, and group_by again afterwards."
+    @test msg(() -> mutate(g2; z = 1, flag = 1)) ==
+        "mutate: a group column cannot be changed. Got :flag. Changing it would move " *
+        "rows between groups; call ungroup first, and group_by again afterwards."
+    # one group, one row, no rows, no columns
+    @test mutate(group_by(Table(; a = [1, 1], v = [1, 2]), :a); c = :v => cumsum).c ==
+        [1, 3]
+    @test mutate(group_by(Table(; a = [1], v = [5]), :a); c = :v => cumsum).c == [5]
+    @test mutate(group_by(Table(; a = [1], v = [5]), :a); c = 7).c == [7]
+    # no groups: acts as an ungrouped empty table
+    ze = Table(; a = Int[], v = Int[])
+    gz = group_by(ze, :a)
+    z0 = mutate(gz; c = :v => cumsum)
+    @test z0 isa GroupedTable && nrow(z0) == 0 && eltype(z0.c) == Int
+    @test gf(z0, :keys) === gf(gz, :keys) && gf(z0, :index) === gf(gz, :index)
+    @test eltype(mutate(gz; v = :v => cumsum).v) == Int
+    @test eltype(mutate(gz; y = :v).y) == Int && mutate(gz; y = :v).y !== ze.v
+    @test mutate(ze; y = :v).y !== ze.v    # 1.12: mightalias(v, v) is false when empty
+    @test eltype(mutate(gz; c = 7).c) == Int
+    @test eltype(mutate(gz; c = "x").c) == String
+    @test eltype(mutate(gz; c = missing).c) == Missing
+    @test eltype(mutate(gz; k = t -> t.v).k) == Int
+    @test eltype(mutate(gz; k = t -> nrow(t)).k) == Int
+    for kw in ((c = :v => cumsum,), (v = :v => cumsum,), (y = :v,), (c = 7,),
+               (k = t -> t.v,), (k = [1],), (c = :v => (x -> [1]),),
+               (c = :v => (x -> [missing]),), (c = :v => (x -> Any[]),))
+        @test same_table(ungroup(mutate(gz; kw...)), mutate(ze; kw...))
+    end
+    ncalls = Ref(0)
+    mutate(gz; c = :v => (x -> (ncalls[] += 1; x)))
+    @test ncalls[] == 1
+    function exc(f)
+        try
+            f()
+        catch e
+            (typeof(e), e isa ArgumentError ? e.msg : nothing)
+        end
+    end
+    @test exc(() -> mutate(gz; m = :v => maximum)) !== nothing
+    @test exc(() -> mutate(gz; m = :v => maximum)) ==
+        exc(() -> mutate(ze; m = :v => maximum))
+    @test msg(() -> mutate(gz; c = :zz => sum)) == msg(() -> mutate(ze; c = :zz => sum))
+    @test msg(() -> mutate(gz; a = 1)) ==
+        "mutate: a group column cannot be changed. Got :a. Changing it would move rows " *
+        "between groups; call ungroup first, and group_by again afterwards."
+    @test msg(() -> mutate(gz; c = :v => (x -> (1, 2)))) ==
+        msg(() -> mutate(ze; c = :v => (x -> (1, 2))))
+    @test msg(() -> mutate(group_by(Table(; a = Int[]), :a); c = :zz => sum)) ==
+        msg(() -> mutate(Table(; a = Int[]); c = :zz => sum))
+    gk = group_by(Table(; a = [1, 1]), :a)
+    @test names(mutate(gk; b = :a => cumsum)) == [:a, :b]
+    # Unicode and spaced names
+    gu = group_by(Table(; 組 = ["a", "b", "a"], var"unit price" = [1, 2, 3]), :組)
+    @test mutate(gu; cum = Symbol("unit price") => cumsum).cum == [1, 2, 4]
+    @test mutate(gu; var"new col" = Symbol("unit price") => cumsum).var"new col" ==
+        [1, 2, 4]
+    @test msg(() -> mutate(gu; 組 = 1)) ==
+        "mutate: a group column cannot be changed. Got :組. Changing it would move " *
+        "rows between groups; call ungroup first, and group_by again afterwards."
+    # a function of the group sees all columns, as views
+    seen = Ref{Any}(nothing)
+    mutate(gx; z = t -> (seen[] = t; 1))
+    @test seen[] isa Table && names(seen[]) == [:g, :x] && seen[].x isa SubArray
+    @test mutate(gx; z = t -> sum(t.x)).z == [9, 6, 9, 6, 9]
+    @test mutate(gx; d = :x => (x -> x isa SubArray)).d == fill(true, 5)
+    # random table against a loop
+    rng = StableRNG(8); n = 1000
+    d = Table(; g = [Base.rand(rng, 1:20) for _ in 1:n],
+                x = [Base.rand(rng, 1:9) for _ in 1:n])
+    ref = zeros(Int, n); acc = Dict{Int,Int}()
+    for i in 1:n
+        ref[i] = acc[d.g[i]] = get(acc, d.g[i], 0) + d.x[i]
+    end
+    @test mutate(group_by(d, :g); cs = :x => cumsum).cs == ref
+    @test mutate(group_by(d, :g; sort = false); cs = :x => cumsum).cs == ref
+    tot = Dict{Int,Int}()
+    for i in 1:n
+        tot[d.g[i]] = get(tot, d.g[i], 0) + d.x[i]
+    end
+    @test mutate(group_by(d, :g); s = :x => sum).s == [tot[k] for k in d.g]
+    cnt = Dict{Int,Int}()
+    for k in d.g
+        cnt[k] = get(cnt, k, 0) + 1
+    end
+    @test mutate(group_by(d, :g); k = t -> nrow(t)).k == [cnt[k] for k in d.g]
+    @test mutate(group_by(d, :g); s = :x => sum, e = [:x, :s] => (x, s) -> x .- s).e ==
+        [d.x[i] - tot[d.g[i]] for i in 1:n]
+    # forms, input unchanged, concrete types
+    @test same_table(check_forms_agree(mutate, gx; cs = :x => cumsum), r)
+    @test same_table(gx |> mutate(cs = :x => cumsum), r)
+    check_input_unchanged(x -> mutate(group_by(x, :g), cs = :x => cumsum), tg)
+    check_grouped_input_unchanged(g -> mutate(g; cs = :x => cumsum), gx)
+    check_grouped_input_unchanged(g -> mutate(g; z = t -> sum(t.x), y = :x), gx)
+    check_concrete_eltypes(r)
+    check_concrete_eltypes(zm)
+    # engine pieces
+    gi = gf(gx, :index)
+    @test @inferred(TableOps._gsorted(tg, gi, [:x])) isa Table
+    @test getfield(TableOps._gsorted(tg, gi, [:x]), :columns)[1] == [2, 4, 1, 3, 5]
+    @test getfield(TableOps._gsorted(tg, gi, [:g, :x]), :columns)[1] ==
+        ["a", "a", "b", "b", "b"]
+    @test names(TableOps._gsorted(tg, gi, Symbol[])) == Symbol[]
+    @test @inferred(TableOps._fillparts(Int, Vector[[1], [2, 3]], [1, 2, 4])) == [1, 2, 3]
+    fp = @inferred TableOps._fillparts(um(Int), Vector[[1], [missing, 3]], [1, 2, 4])
+    @test isequal(fp, [1, missing, 3]) && eltype(fp) == um(Int)
+    @test msg(() -> TableOps._gsorted(tg, gi, [:zz])) ==
+        "mutate: column not found. Got :zz. Available columns: :g, :x."
+    st = TableOps._gsorted(tg, gi, [:g, :x])
+    w = @inferred TableOps._window(st, 3, 5)
+    @test w isa Table && names(w) == [:g, :x] && w.x == [1, 3, 5] && w.x isa SubArray
+    sp(; kw...) = TableOps._specs(:mutate, (), kw)
+    @test @inferred(TableOps._needed(sp(a = :x => sum), tg)) == [:x]
+    @test TableOps._needed(sp(c = 7), tg) == Symbol[]
+    @test TableOps._needed(sp(f = t -> 1), tg) == [:g, :x]
+    @test TableOps._needed(sp(a = [:x, :g] => (x, g) -> 1, b = :x, c = :x), tg) ==
+        [:x, :g]
+    @test TableOps._needed(sp(c = 7, f = t -> 1), tg) == [:g, :x]
+    @test TableOps._groupvec(:mutate, :z, [1, 2], 2, nothing) == [1, 2]
+    @test TableOps._groupvec(:mutate, :z, 5, 3, nothing) == [5, 5, 5]
+    @test TableOps._groupvec(:mutate, :z, [5], 3, (gx, 1)) == [5, 5, 5]
+    @test msg(() -> TableOps._groupvec(:mutate, :z, [5, 6], 3, (gx, 2))) ==
+        "mutate: a column has the wrong length. Got z has 2 rows, the group g = \"b\" " *
+        "has 3. Return a single value (repeated for every row) or exactly 3 values."
+    @test TableOps._grplabel(nothing) == ""
+    @test TableOps._grplabel((gx, 2)) == "g = \"b\""
+    # errors
+    @test msg(() -> mutate(gx; g = 1)) ==
+        "mutate: a group column cannot be changed. Got :g. Changing it would move rows " *
+        "between groups; call ungroup first, and group_by again afterwards."
+    @test msg(() -> mutate(gx; z = :x => (x -> sum(x) > 6 ? x : Float64.(x)))) ==
+        "mutate: a column mixes element types. Got z holds Float64 in group g = \"a\" " *
+        "and Int64 in group g = \"b\". Give the column one element type, for example " *
+        "by converting the values."
+    @test msg(() -> mutate(gx; z = :x => (x -> sum(x) > 6 ? Float64.(x) : x))) ==
+        "mutate: a column mixes element types. Got z holds Int64 in group g = \"a\" " *
+        "and Float64 in group g = \"b\". Give the column one element type, for example " *
+        "by converting the values."
+    zf = mutate(gx; z = :x => (x -> sum(x) > 6 ? fill(missing, length(x)) : Float64.(x)))
+    @test isequal(zf.z, [missing, 2.0, missing, 4.0, missing])
+    @test eltype(zf.z) == Union{Missing,Float64}
+    @test msg(() -> mutate(gx; z = :x => (x -> x[1:2]))) ==
+        "mutate: a column has the wrong length. Got z has 2 rows, the group g = \"b\" " *
+        "has 3. Return a single value (repeated for every row) or exactly 3 values."
+    @test msg(() -> mutate(gx; z = :x => (x -> vcat(x, x)))) ==
+        "mutate: a column has the wrong length. Got z has 4 rows, the group g = \"a\" " *
+        "has 2. Return a single value (repeated for every row) or exactly 2 values."
+    @test msg(() -> mutate(gx; z = [1, 2, 3, 4, 5])) ==
+        "mutate: a column has the wrong length. Got z has 5 rows, the group g = \"a\" " *
+        "has 2. Return a single value (repeated for every row) or exactly 2 values."
+    # a vector value is evaluated per group too
+    ge = group_by(Table(; g = ["a", "b", "a", "b"], x = [1, 2, 3, 4]), :g)
+    @test mutate(ge; z = [1, 2]).z == [1, 1, 2, 2]
+    @test mutate(ge; z = [7]).z == [7, 7, 7, 7]
+    # a group column is refused whatever the specification
+    g4 = "mutate: a group column cannot be changed. Got :g. Changing it would move rows " *
+        "between groups; call ungroup first, and group_by again afterwards."
+    @test msg(() -> mutate(gx; g = :x)) == g4
+    @test msg(() -> mutate(gx; g = :x => sum)) == g4
+    @test msg(() -> mutate(gx; g = t -> 1)) == g4
+    @test msg(() -> mutate(gx; z = :x => (x -> Any[x[1], 1.0]))) ==
+        "mutate: a column mixes element types. Got z holds Int64 and Float64. " *
+        "Give the column one element type, for example by converting the values."
+    @test mutate(gx; s = :x => sum, e = t -> t.x .- t.s).e == [-8, -4, -6, -2, -4]
+    # a later spec sees an overwritten column, per group
+    @test mutate(gx; x = :x => (x -> x .* 2), y = :x => cumsum).y == [2, 4, 8, 12, 18]
+    # a function that changes its view does not change the table
+    zz = check_grouped_input_unchanged(
+        g -> mutate(g; y = :x => (x -> (x .= 0; sum(x)))), gx)
+    @test zz.y == fill(0, 5) && zz.x == [1, 2, 3, 4, 5]
+    zt = check_grouped_input_unchanged(
+        g -> mutate(g; y = t -> (t.x .= 0; length(t.x))), gx)
+    @test zt.y == [3, 2, 3, 2, 3] && tg.x == [1, 2, 3, 4, 5]
+    # an earlier group with only missing does not hide a mix
+    gq = group_by(Table(; g = ["a", "b", "c"], x = [1, 2, 3]), :g)
+    @test msg(() -> mutate(gq; z = :x => (x -> x[1] == 1 ? [missing] :
+        x[1] == 2 ? [1.0] : [1]))) ==
+        "mutate: a column mixes element types. Got z holds Float64 in group g = \"b\" " *
+        "and Int64 in group g = \"c\". Give the column one element type, for example " *
+        "by converting the values."
+    # sort = false, a function of the table, a missing key
+    gk0 = group_by(Table(; k = um(Int)[missing, 1, missing, 1], v = [1, 2, 3, 4]), :k;
+                   sort = false)
+    @test mutate(gk0; n = t -> sum(t.v)).n == [4, 6, 4, 6]
+    @test mutate(gk0; c = t -> cumsum(t.v)).c == [1, 2, 4, 6]
+    @test msg(() -> mutate(gk0; z = t -> t.v[1:0])) ==
+        "mutate: a column has the wrong length. Got z has 0 rows, the group k = missing " *
+        "has 2. Return a single value (repeated for every row) or exactly 2 values."
+    @test msg(() -> mutate(gm; z = :v => (x -> x[1:0]))) ==
+        "mutate: a column has the wrong length. Got z has 0 rows, the group k = 1 " *
+        "has 2. Return a single value (repeated for every row) or exactly 2 values."
+    gmm = group_by(Table(; k = um(Int)[1, missing, missing], v = [1, 2, 3]), :k)
+    @test msg(() -> mutate(gmm; z = :v => (x -> x[1] == 1 ? x : x[1:0]))) ==
+        "mutate: a column has the wrong length. Got z has 0 rows, the group k = missing " *
+        "has 2. Return a single value (repeated for every row) or exactly 2 values."
+    @test msg(() -> mutate(g2; z = :v => (x -> x[1:0]))) ==
+        "mutate: a column has the wrong length. Got z has 0 rows, the group " *
+        "store = \"A\", flag = false has 1. Return a single value (repeated for every " *
+        "row) or exactly 1 values."
+    @test msg(() -> mutate(gx; z = :x => (x -> nothing))) ==
+        "mutate: a function returned nothing for z. Got nothing. Return a value; " *
+        "use missing for an absent one."
+    @test msg(() -> mutate(gx, :x => sum)) == msg(() -> mutate(tg, :x => sum))
+    @test msg(() -> mutate(gx; z = :zz => sum)) == msg(() -> mutate(tg; z = :zz => sum))
+    @test msg(() -> mutate(gx; z = (1, 2))) == msg(() -> mutate(tg; z = (1, 2)))
+    @test msg(() -> mutate(gx; z = :x => (x -> (1, 2)))) ==
+        msg(() -> mutate(tg; z = :x => (x -> (1, 2))))
+    @test msg(() -> mutate(gx, 5)) == msg(() -> mutate(tg, 5))
+    @test msg(() -> mutate(gx; z = :x => 5)) == msg(() -> mutate(tg; z = :x => 5))
+    # the ungrouped length message does not change
+    @test msg(() -> mutate(tg; z = [1, 2])) ==
+        "mutate: a column has the wrong length. Got z has 2 rows, the table has 5. " *
+        "Return a single value (repeated for every row) or exactly 5 values."
 end

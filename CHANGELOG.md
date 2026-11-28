@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `group_by`, `ungroup` and `GroupedTable`: the group index is computed once;
   groups are sorted by key (`sort = false` keeps first appearance), `missing` is
   one group, sorted last; printing shows the number of groups and the keys.
+- `mutate` on a grouped table: each specification runs per group (`:x => cumsum`,
+  `name = t -> …`); a result of length 1 is repeated for the group; results of
+  different groups must have the same element type; a group column cannot be
+  changed.
 - `select`, `rename`, `relocate` and `pull` accept a grouped table; `select`
   refuses to drop a group column and, like `rename`, follows a renamed one.
 - `slice_sample`: a reproducible random sample of rows; `rng` is required,
