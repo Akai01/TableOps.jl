@@ -219,7 +219,8 @@ c = Table(; c = [1 + 2im, 3 + 4im, 1 + 2im])
     @test gf(gf(group_by(m, :k), :index), :codes) == [2, 3, 1, 3]
     z = Table(; k = [0.0, -0.0, NaN, NaN, 1.0])
     @test gf(gf(group_by(z, :k), :index), :ngroups) == 3
-    # no rows, no columns, one row, all missing, names
+    @test gf(gf(group_by(z, :k), :index), :codes) == [1, 1, 3, 3, 2]
+    # no rows, one row, all missing, names
     z0 = group_by(Table(; a = Int[], s = String[]), :a)
     @test gf(gf(z0, :index), :ngroups) == 0 && gf(gf(z0, :index), :starts) == [1]
     @test gf(gf(group_by(Table(; a = [1]), :a), :index), :ngroups) == 1
@@ -235,6 +236,7 @@ c = Table(; c = [1 + 2im, 3 + 4im, 1 + 2im])
     @test same_table(check_forms_agree(group_by, t, :store), group_by(t, :store))
     check_input_unchanged(x -> group_by(x, :store), t)
     @test same_table(t |> group_by(:store), group_by(t, :store))
+    @test same_table(gt |> group_by(:flag), group_by(t, :flag))
     @test gf(group_by((a = [1, 1, 2],), :a), :parent) isa Table
     src = [1, 1, 2]
     fg = group_by((a = src,), :a)
@@ -257,6 +259,10 @@ c = Table(; c = [1 + 2im, 3 + 4im, 1 + 2im])
     @test msg(() -> group_by(5)) ==
         "group_by: the first argument is neither a table nor a column picker. " *
         "Got 5. Pass a table, or pickers such as group_by(:a, :b) for the pipe form."
+    @test msg(() -> group_by(:store)(5)) ==
+        "group_by: input is not a Tables.jl table. Got Int64. Pass a NamedTuple of " *
+        "vectors, a vector of NamedTuples or another Tables.jl table; collect a " *
+        "generator first: Table(collect(x))."
     @test msg(() -> group_by(t, :store; sort = 1)) ==
         "group_by: sort must be true or false. Got 1. Write sort = true or sort = false."
     @test msg(() -> group_by(:store; sort = 1)) ==
@@ -325,4 +331,105 @@ end
     en = group_by(Table(; (Symbol("a\nb") => [1, 1],)...), Symbol("a\nb"))
     @test sprint(show, en) == "GroupedTable: 1 group by a\\nb"
     @test TableOps._grouplabel(en, 1) == "var\"a\nb\" = 1"
+    lk = Symbol("a_very_long_key_name_that_is_cut")
+    @test sprint(show, group_by(Table(; (lk => [1, 1],)...), lk)) ==
+        "GroupedTable: 1 group by a_very_long_key_nam…"
+end
+
+@testset "column verbs on a grouped table" begin
+    gt = group_by(t, :store)
+    ix = gf(gt, :index)
+    keep = "select: a group column would be removed. Got :store. " *
+        "Keep it among the picks, or call ungroup first."
+    r = select(gt, :store, :v)
+    @test r isa GroupedTable && gf(r, :keys) == [:store] && gf(r, :index) === ix
+    @test names(r) == [:store, :v] && gf(gf(r, :parent), :columns)[2] === gf(t, :columns)[2]
+    @test names(select(gt, :v, :store)) == [:v, :store]
+    @test names(select(gt, :store; w = :v)) == [:store, :w]
+    @test names(select(gt, everything())) == [:store, :v, :flag]
+    @test msg(() -> select(gt, :v)) == keep
+    @test gf(select(gt, :v; s = :store), :keys) == [:s]
+    @test msg(() -> select(group_by(t, :store, :flag), :v, :flag)) == keep
+    @test msg(() -> select(gt, :zz)) ==
+        "select: column not found. Got :zz. Available columns: :store, :v, :flag."
+    r = rename(gt; s = :store)
+    @test gf(r, :keys) == [:s] && names(r) == [:s, :v, :flag] && gf(r, :index) === ix
+    @test gf(rename(gt; w = :v), :keys) == [:store]
+    @test gf(rename(group_by(t, :store, :flag); f = :flag, st = :store), :keys) ==
+        [:st, :f]
+    @test gf(rename(gt; store = :store), :keys) == [:store]
+    @test gf(rename(gt; store = :v, v = :store), :keys) == [:v]
+    @test msg(() -> rename(gt; v = :store)) == msg(() -> rename(t; v = :store))
+    @test msg(() -> rename(gt; a = :store, b = :store)) ==
+        msg(() -> rename(t; a = :store, b = :store))
+    r = relocate(gt, :v)
+    @test names(r) == [:v, :store, :flag] && gf(r, :keys) == [:store]
+    @test gf(r, :index) === ix
+    @test names(relocate(gt, :store; after = :flag)) == [:v, :flag, :store]
+    @test msg(() -> relocate(gt, :v; before = :zz)) ==
+        msg(() -> relocate(t, :v; before = :zz))
+    @test pull(gt, :v) == [1, 2, 3, 4, 5] && pull(gt, "store") === gf(t, :columns)[1]
+    @test msg(() -> pull(gt, :zz)) == msg(() -> pull(t, :zz))
+    @test same_table(check_forms_agree(select, gt, :store, :v), select(gt, :store, :v))
+    @test same_table(check_forms_agree(rename, gt; s = :store), rename(gt; s = :store))
+    @test same_table(check_forms_agree(relocate, gt, :v), relocate(gt, :v))
+    @test pull(:v)(gt) == pull(gt, :v)
+    check_grouped_input_unchanged(
+        g -> (select(g, :store); rename(g; s = :store); relocate(g, :v); pull(g, :v)),
+        gt)
+    # a key renamed in select follows the rename
+    r = select(gt, s = :store)
+    @test r isa GroupedTable && gf(r, :keys) == [:s] && gf(r, :index) === ix
+    @test names(r) == [:s] && gf(gf(r, :parent), :columns)[1] === gf(t, :columns)[1]
+    r = select(gt, :store; s = :store)
+    @test gf(r, :keys) == [:store] && names(r) == [:store, :s] && gf(r, :index) === ix
+    @test gf(select(gt, s = "store"), :keys) == [:s]
+    @test gf(select(gt, :v; s = :store, w = :store), :keys) == [:s]
+    @test gf(select(gt, :v; w = :store, s = :store), :keys) == [:w]
+    @test msg(() -> select(gt, :v; store = :v)) == keep
+    @test msg(() -> select(gt, :flag; store = :flag)) == keep
+    g2 = group_by(t, :store, :flag)
+    r = select(g2, :flag, :v; s = :store)
+    @test gf(r, :keys) == [:s, :flag] && names(r) == [:flag, :v, :s]
+    @test gf(r, :index) === gf(g2, :index)
+    @test same_table(check_forms_agree(select, gt, :v; s = :store),
+        select(gt, :v; s = :store))
+    @test same_table(gt |> select(s = :store), select(gt, s = :store))
+    @test msg(() -> (gt |> select(:v; store = :v))) == keep
+    # a key renamed from a String; columns are shared
+    r = rename(gt; s = "store")
+    @test gf(r, :keys) == [:s] && gf(r, :index) === ix
+    r = rename(gt; s = :store)
+    @test all(i -> gf(gf(r, :parent), :columns)[i] === gf(t, :columns)[i], 1:3)
+    r = relocate(gt, :v)
+    @test all(n -> pull(r, n) === pull(t, n), names(t))
+    @test msg(() -> pull(gt, 1)) == msg(() -> pull(t, 1))
+    # wrong types give the messages of the plain table
+    @test msg(() -> rename(gt; s = 5)) == msg(() -> rename(t; s = 5))
+    @test msg(() -> rename(gt, :a => :b)) == msg(() -> rename(t, :a => :b))
+    @test msg(() -> select(gt, 5)) == msg(() -> select(t, 5))
+    @test msg(() -> select(gt)) == msg(() -> select(t))
+    # a key with missing, and one row
+    mk = Table(; k = um(Int)[2, missing, 1], x = [1, 2, 3])
+    gm = group_by(mk, :k)
+    mi = gf(gm, :index)
+    @test gf(select(gm, :k), :index) === mi && gf(select(gm, :k), :keys) == [:k]
+    @test gf(rename(gm; j = :k), :keys) == [:j] && gf(rename(gm; j = :k), :index) === mi
+    @test gf(relocate(gm, :x), :keys) == [:k] && gf(relocate(gm, :x), :index) === mi
+    @test gf(select(gm, j = :k), :keys) == [:j]
+    @test msg(() -> select(gm, :x)) ==
+        "select: a group column would be removed. Got :k. " *
+        "Keep it among the picks, or call ungroup first."
+    g1 = group_by(Table(; a = [1], b = [2]), :a)
+    @test gf(gf(select(g1, :a), :index), :ngroups) == 1
+    @test gf(rename(g1; z = :a), :keys) == [:z]
+    @test gf(relocate(g1, :b), :keys) == [:a]
+    z0 = group_by(Table(; a = Int[], s = String[]), :a)
+    @test gf(gf(select(z0, :a), :index), :ngroups) == 0
+    @test gf(rename(z0; b = :a), :keys) == [:b]
+    q = group_by(u, Symbol("unit price"))
+    @test gf(rename(q; k = Symbol("unit price")), :keys) == [:k]
+    @test gf(rename(rename(q; k = Symbol("unit price")); var"unit price" = :k), :keys) ==
+        [Symbol("unit price")]
+    @test gf(select(q, "unit price"), :keys) == [Symbol("unit price")]
 end

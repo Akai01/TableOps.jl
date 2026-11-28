@@ -169,7 +169,7 @@ appearance. Verbs treat a grouped table like this:
 
 | Verb | Result |
 |---|---|
-| `select` | grouped; every group column must stay |
+| `select` | grouped; every group column must be kept; a key renamed in `select` follows |
 | `rename` | grouped; a renamed group column is renamed in the keys |
 | `relocate` | grouped |
 | `pull` | the column of the parent |
@@ -182,7 +182,7 @@ appearance. Verbs treat a grouped table like this:
 
 `gt.col` returns a column of the parent, whatever the column is called. Columns
 are shared with the parent, so changing a key column in place afterwards makes the
-grouping stale; `copy` the table first if that can happen.
+grouping stale; `copy` the table before grouping if that can happen.
 
 # Examples
 ```jldoctest
@@ -223,14 +223,14 @@ computed once and kept in the result.
 
 Groups are sorted by key, as `arrange` sorts: `missing` is one group and comes last,
 `NaN` is one group, and `-0.0` and `0.0` are one group. `sort = false` keeps the groups
-in order of first appearance, and is the only way to group by a column whose values
-`isless` cannot compare. A vector or tuple cell that holds `-0.0` differs from one that
-holds `0.0`. Picking no column is an error: to treat the whole table as one group, leave
-out `group_by`.
+in order of first appearance, and is the only way to group by a column whose element
+type has no order (`Complex`, or an abstract type such as `Any`). A vector or tuple
+cell that holds `-0.0` differs from one that holds `0.0`. Picking no column is an
+error: to treat the whole table as one group, leave out `group_by`.
 
-`group_by` on a grouped table replaces the grouping: `group_by(gt, :b)` equals
-`group_by(ungroup(gt), :b)`. To add a key, name all of them. The second form returns a
-function of a table, for use with `|>`.
+`group_by` on a grouped table replaces the grouping: `group_by(gt, :b)` gives the
+same grouping as `group_by(ungroup(gt), :b)`. To add a key, name all of them. The
+second form returns a function of a table, for use with `|>`.
 
 # Examples
 ```jldoctest
@@ -297,6 +297,39 @@ ungroup(x::GroupedTable) = getfield(x, :parent)
 ungroup(x) = _table(x, :ungroup)
 ungroup() = ungroup
 
+# Rows did not change, so the index is shared.
+_rewrap(gt::GroupedTable, parent::Table, keys::Vector{Symbol}) =
+    GroupedTable(parent, keys, getfield(gt, :index))
+
+# An unpicked key follows its first rename.
+function _selectkey(k::Symbol, picked::Vector{Symbol}, renames)::Symbol
+    k in picked && return k
+    for (new, old) in pairs(renames)
+        Symbol(old) == k && return new
+    end
+    _argerror(:select, "a group column would be removed", k,
+        "Keep it among the picks, or call ungroup first.")
+end
+
+function _select(gt::GroupedTable, picks::Tuple, renames)::GroupedTable
+    parent = getfield(gt, :parent)
+    p = _select(parent, picks, renames)
+    picked = _pickall(:select, picks, parent)
+    _rewrap(gt, p, Symbol[_selectkey(k, picked, renames) for k in getfield(gt, :keys)])
+end
+
+function _rename(gt::GroupedTable, renames)::GroupedTable
+    p = _rename(getfield(gt, :parent), renames)
+    moved = Dict{Symbol,Symbol}(Symbol(old) => new for (new, old) in pairs(renames))
+    _rewrap(gt, p, Symbol[get(moved, k, k) for k in getfield(gt, :keys)])
+end
+
+_relocate(gt::GroupedTable, picks::Tuple, before, after)::GroupedTable =
+    _rewrap(gt, _relocate(getfield(gt, :parent), picks, before, after),
+            copy(getfield(gt, :keys)))
+
+_pull(gt::GroupedTable, col)::AbstractVector = _pull(getfield(gt, :parent), col)
+
 as_table(gt::GroupedTable) = getfield(gt, :parent)
 
 nrow(gt::GroupedTable)::Int = nrow(getfield(gt, :parent))
@@ -327,7 +360,7 @@ end
 
 function _header(gt::GroupedTable)::String
     k = getfield(getfield(gt, :index), :ngroups)
-    by = join((_escape(String(n)) for n in getfield(gt, :keys)), ", ")
+    by = join((_name(n) for n in getfield(gt, :keys)), ", ")
     "GroupedTable: $k $(k == 1 ? "group" : "groups") by $by"
 end
 
