@@ -21,5 +21,6 @@ include("selectors.jl")
 include("specs.jl")
 include("columns.jl")
 include("rows.jl")
+include("grouping.jl")
 
 end
