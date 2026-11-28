@@ -379,6 +379,9 @@ end
 _grplabel(::Nothing) = ""
 _grplabel(grp::Tuple{GroupedTable,Int}) = _grouplabel(grp[1], grp[2])
 
+# grp is (gt, g) inside a group, else nothing.
+_ingroup(grp) = grp === nothing ? "" : " in group $(_grplabel(grp))"
+
 function _gsorted(t::Table, gi::GroupIndex, names::Vector{Symbol},
                   verb::Symbol = :mutate)::Table
     cols = AbstractVector[_gather(_column(t, n, verb), gi.perm) for n in names]
@@ -472,4 +475,59 @@ function _mutate(gt::GroupedTable, specs::Vector{ColSpec})::GroupedTable
         t = _setcolumn(t, s.name, _gather(v, back))
     end
     _rewrap(gt, t, keys)
+end
+
+# Rows of the parent that t2 holds, in t2's order.
+function _regroup(gt::GroupedTable, t2::Table, rows::Vector{Int})::GroupedTable
+    gi = getfield(gt, :index)
+    codes = gi.codes[rows]
+    seen = falses(gi.ngroups)
+    for c in codes
+        seen[c] = true
+    end
+    new = cumsum(seen)
+    for i in eachindex(codes)
+        codes[i] = new[codes[i]]
+    end
+    GroupedTable(t2, getfield(gt, :keys), GroupIndex(codes, count(seen)))
+end
+
+# Function barrier: s has a concrete type in here.
+function _wheregroups!(keep::Vector{Bool}, s::ColSpec, st::Table, gt::GroupedTable,
+                       k::Int)
+    gi = getfield(gt, :index)
+    whole = isempty(s.inputs)
+    for g in 1:gi.ngroups
+        a, b = gi.starts[g], gi.starts[g + 1] - 1
+        _andcond!(view(keep, a:b), _rungroup(s, st, a, b, :where), k, whole, (gt, g))
+    end
+    keep
+end
+
+function _where(gt::GroupedTable, specs::Vector{ColSpec})::GroupedTable
+    isempty(specs) && return gt
+    gi = getfield(gt, :index)
+    t = getfield(gt, :parent)
+    # No groups means no rows: use the plain path.
+    gi.ngroups == 0 && return _rewrap(gt, _where(t, specs), getfield(gt, :keys))
+    keep = fill(true, nrow(t))
+    for (k, s) in enumerate(specs)
+        st = _gsorted(t, gi, _needed(ColSpec[s], t), :where)
+        _wheregroups!(keep, s, st, gt, k)
+    end
+    inrow = Vector{Bool}(undef, nrow(t))
+    inrow[gi.perm] = keep
+    rows = findall(inrow)
+    _regroup(gt, _take(t, rows), rows)
+end
+
+function _distinct(gt::GroupedTable, picks::Tuple, keep_all::Bool)::GroupedTable
+    t = getfield(gt, :parent)
+    names, kcols = _distinctcols(t, picks)
+    for k in getfield(gt, :keys)
+        k in names || _argerror(:distinct, "a group column is missing from the picks", k,
+            "Pick it too, or call ungroup first.")
+    end
+    rows = _firstrows(kcols)
+    _regroup(gt, _take(keep_all ? t : _newtable(copy(names), kcols), rows), rows)
 end

@@ -304,8 +304,9 @@ a table, for use with `|>`.
 On a [`GroupedTable`](@ref) every specification, a constant or a vector included,
 is evaluated once per group, in group order. A column function gets views of the
 group's rows (`SubArray`s; `collect` one if you need a `Vector`), a function of
-the table gets a `Table` of those views; they are views of copies, so changing
-them does not change the table. A result of length 1 is repeated for the group,
+the table gets a `Table` of those views. The views are of copies of the columns,
+so changing them does not change the table (with no groups, a specification gets
+the table's own, empty, columns). A result of length 1 is repeated for the group,
 any other length must be the size of the group (a vector value too: with groups
 of equal size it is repeated in every group), and later specifications see
 earlier results. The result is grouped by the same index. A group column cannot
@@ -374,7 +375,7 @@ end
 # grp is (gt, g) inside a group, else nothing.
 function _finish(verb::Symbol, name::Symbol, r, n::Int, nocols::Bool,
                  grp = nothing)::Vector
-    v = _concrete(verb, name, _asvector(verb, name, r, n))
+    v = _concrete(verb, name, _asvector(verb, name, r, n), grp)
     nonmissingtype(eltype(v)) === Nothing && _nothing(verb, name)
     if length(v) != n
         length(v) == 1 || _badlength(verb, name, length(v), n, nocols, grp)
@@ -393,15 +394,16 @@ function _asvector(verb::Symbol, name::Symbol, r, n::Int)::Vector
     fill(r, n)
 end
 
-function _concrete(verb::Symbol, name::Symbol, v::Vector{T})::Vector where {T}
+function _concrete(verb::Symbol, name::Symbol, v::Vector{T},
+                   grp = nothing)::Vector where {T}
     U = nonmissingtype(T)
     (T === Missing || isconcretetype(U)) && return v
-    S, miss = _scantypes(verb, name, v)
+    S, miss = _scantypes(verb, name, v, grp)
     S === nothing ? Vector{Missing}(v) : _narrow(v, S, miss)
 end
 
 # Stops at the second type so the error names two.
-function _scantypes(verb::Symbol, name::Symbol, v::Vector)
+function _scantypes(verb::Symbol, name::Symbol, v::Vector, grp = nothing)
     S, miss = nothing, false
     for x in v
         if x === missing
@@ -410,7 +412,7 @@ function _scantypes(verb::Symbol, name::Symbol, v::Vector)
             S = typeof(x)
         elseif typeof(x) !== S
             _argerror(verb, "a column mixes element types",
-                Text("$name holds $S and $(typeof(x))"),
+                Text("$name holds $S and $(typeof(x))" * _ingroup(grp)),
                 "Give the column one element type, for example by converting the values.")
         end
     end

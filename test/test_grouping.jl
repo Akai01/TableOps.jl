@@ -547,15 +547,18 @@ gx = group_by(tg, :g)
             (typeof(e), e isa ArgumentError ? e.msg : nothing)
         end
     end
-    @test exc(() -> mutate(gz; m = :v => maximum)) !== nothing
+    @test exc(() -> mutate(gz; m = :v => maximum)) isa Tuple
     @test exc(() -> mutate(gz; m = :v => maximum)) ==
         exc(() -> mutate(ze; m = :v => maximum))
+    @test msg(() -> mutate(ze; c = :zz => sum)) !== nothing
     @test msg(() -> mutate(gz; c = :zz => sum)) == msg(() -> mutate(ze; c = :zz => sum))
     @test msg(() -> mutate(gz; a = 1)) ==
         "mutate: a group column cannot be changed. Got :a. Changing it would move rows " *
         "between groups; call ungroup first, and group_by again afterwards."
+    @test msg(() -> mutate(ze; c = :v => (x -> (1, 2)))) !== nothing
     @test msg(() -> mutate(gz; c = :v => (x -> (1, 2)))) ==
         msg(() -> mutate(ze; c = :v => (x -> (1, 2))))
+    @test msg(() -> mutate(Table(; a = Int[]); c = :zz => sum)) !== nothing
     @test msg(() -> mutate(group_by(Table(; a = Int[]), :a); c = :zz => sum)) ==
         msg(() -> mutate(Table(; a = Int[]); c = :zz => sum))
     gk = group_by(Table(; a = [1, 1]), :a)
@@ -669,8 +672,9 @@ gx = group_by(tg, :g)
     @test msg(() -> mutate(gx; g = :x => sum)) == g4
     @test msg(() -> mutate(gx; g = t -> 1)) == g4
     @test msg(() -> mutate(gx; z = :x => (x -> Any[x[1], 1.0]))) ==
-        "mutate: a column mixes element types. Got z holds Int64 and Float64. " *
-        "Give the column one element type, for example by converting the values."
+        "mutate: a column mixes element types. Got z holds Int64 and Float64 in " *
+        "group g = \"a\". Give the column one element type, for example by converting " *
+        "the values."
     @test mutate(gx; s = :x => sum, e = t -> t.x .- t.s).e == [-8, -4, -6, -2, -4]
     # a later spec sees an overwritten column, per group
     @test mutate(gx; x = :x => (x -> x .* 2), y = :x => cumsum).y == [2, 4, 8, 12, 18]
@@ -710,15 +714,400 @@ gx = group_by(tg, :g)
     @test msg(() -> mutate(gx; z = :x => (x -> nothing))) ==
         "mutate: a function returned nothing for z. Got nothing. Return a value; " *
         "use missing for an absent one."
+    @test msg(() -> mutate(tg, :x => sum)) !== nothing
     @test msg(() -> mutate(gx, :x => sum)) == msg(() -> mutate(tg, :x => sum))
+    @test msg(() -> mutate(tg; z = :zz => sum)) !== nothing
     @test msg(() -> mutate(gx; z = :zz => sum)) == msg(() -> mutate(tg; z = :zz => sum))
+    @test msg(() -> mutate(tg; z = (1, 2))) !== nothing
     @test msg(() -> mutate(gx; z = (1, 2))) == msg(() -> mutate(tg; z = (1, 2)))
+    @test msg(() -> mutate(tg; z = :x => (x -> (1, 2)))) !== nothing
     @test msg(() -> mutate(gx; z = :x => (x -> (1, 2)))) ==
         msg(() -> mutate(tg; z = :x => (x -> (1, 2))))
+    @test msg(() -> mutate(tg, 5)) !== nothing
     @test msg(() -> mutate(gx, 5)) == msg(() -> mutate(tg, 5))
+    @test msg(() -> mutate(tg; z = :x => 5)) !== nothing
     @test msg(() -> mutate(gx; z = :x => 5)) == msg(() -> mutate(tg; z = :x => 5))
     # the ungrouped length message does not change
     @test msg(() -> mutate(tg; z = [1, 2])) ==
         "mutate: a column has the wrong length. Got z has 2 rows, the table has 5. " *
         "Return a single value (repeated for every row) or exactly 5 values."
+end
+
+# The index a fresh group_by would give for the same rows.
+function freshindex(r, sort)
+    ix = getfield(group_by(getfield(r, :parent), getfield(r, :keys)...; sort), :index)
+    map(f -> getfield(ix, f), (:codes, :perm, :starts, :ngroups))
+end
+resindex(r) = map(f -> getfield(getfield(r, :index), f), (:codes, :perm, :starts, :ngroups))
+
+@testset "_regroup" begin
+    ix(r, f) = getfield(getfield(r, :index), f)
+    r = TableOps._regroup(gx, TableOps._take(tg, [3, 4, 5]), [3, 4, 5])
+    @test ix(r, :codes) == [2, 1, 2] && ix(r, :perm) == [2, 1, 3]
+    @test ix(r, :starts) == [1, 2, 4] && ix(r, :ngroups) == 2
+    r = TableOps._regroup(gx, TableOps._take(tg, [2, 4]), [2, 4])       # b disappears
+    @test ix(r, :codes) == [1, 1] && ix(r, :ngroups) == 1 && ix(r, :starts) == [1, 3]
+    r = TableOps._regroup(gx, TableOps._take(tg, [1, 3]), [1, 3])       # a disappears
+    @test ix(r, :codes) == [1, 1] && ix(r, :ngroups) == 1 && ix(r, :perm) == [1, 2]
+    r = TableOps._regroup(gx, TableOps._take(tg, Int[]), Int[])
+    @test ix(r, :ngroups) == 0 && ix(r, :starts) == [1] && ix(r, :codes) == Int[]
+    r = TableOps._regroup(gx, TableOps._take(tg, [5, 1]), [5, 1])
+    @test gf(r, :keys) == [:g] && ix(r, :codes) == [1, 1] && ix(r, :perm) == [1, 2]
+    r = TableOps._regroup(gx, TableOps._take(tg, [2, 1]), [2, 1])       # keeps group order
+    @test ix(r, :codes) == [1, 2] && ix(r, :starts) == [1, 2, 3]
+    r = TableOps._regroup(gx, TableOps._take(tg, [2, 2]), [2, 2])       # a repeated row
+    @test ix(r, :codes) == [1, 1] && ix(r, :ngroups) == 1
+    @test gf(TableOps._regroup(gx, tg, [1, 2, 3, 4, 5]), :index) !== gf(gx, :index)
+    @test same_table(TableOps._regroup(gx, tg, [1, 2, 3, 4, 5]), gx)
+    @test @inferred(TableOps._regroup(gx, tg, [1, 2, 3, 4, 5])) isa GroupedTable{Table}
+    @test_throws BoundsError TableOps._regroup(gx, tg, [6])
+    @test_throws BoundsError TableOps._regroup(gx, tg, [0])
+    # unchanged input
+    saved = map(f -> copy(gf(gf(gx, :index), f)), (:codes, :perm, :starts))
+    TableOps._regroup(gx, TableOps._take(tg, [3, 4]), [3, 4])
+    @test map(f -> gf(gf(gx, :index), f), (:codes, :perm, :starts)) == saved
+end
+
+@testset "grouped where" begin
+    mean_(x) = sum(x) / length(x)
+    r = where(gx, :x => each(>(2)))
+    @test r isa GroupedTable && r.x == [3, 4, 5] && r.g == ["b", "a", "b"]  # table order
+    @test gf(gf(r, :index), :codes) == [2, 1, 2] && gf(gf(r, :index), :starts) == [1, 2, 4]
+    @test gf(gf(r, :index), :perm) == [2, 1, 3] && gf(r, :keys) == [:g]
+    r = where(gx, :g => each(==("a")))                    # group b disappears
+    @test r.x == [2, 4] && gf(gf(r, :index), :ngroups) == 1
+    @test gf(gf(r, :index), :codes) == [1, 1]
+    r = where(gx, t -> sum(t.x) > 6)                      # one value for the whole group
+    @test r.x == [1, 3, 5] && gf(gf(r, :index), :ngroups) == 1
+    r = where(gx, t -> sum(t.x) > 100)
+    @test r isa GroupedTable && r.x == Int[] && gf(gf(r, :index), :ngroups) == 0
+    @test gf(gf(r, :index), :starts) == [1]
+    @test where(gx, :x => each(>(0)), t -> nrow(t) > 2).x == [1, 3, 5]
+    # Each condition sees the whole group.
+    @test where(gx, :x => each(>(2)), t -> nrow(t) > 2).x == [3, 5]
+    @test where(gx, t -> nrow(t) > 2, :x => each(>(2))).x == [3, 5]
+    @test where(gx, :x => each(x -> x > 2 ? true : missing)).x == [3, 4, 5]
+    @test where(gx, :x => each(x -> x > 2 ? true : false)).x == [3, 4, 5]
+    @test where(gx, :x => (x -> x .> mean_(x))).x == [4, 5]
+    @test where(gx, [:x, :g] => (x, g) -> g .== "b").x == [1, 3, 5]
+    @test where(gx, t -> missing).x == Int[] && where(gx, t -> true).x == tg.x
+    @test where(gx, t -> false).x == Int[] && where(gx, t -> Bool[true]).x == tg.x
+    @test where(gx, t -> t.x .> 2).x == [3, 4, 5]
+    @test where(gx).x == tg.x && where(gx) === gx
+    @test same_table(where(gx, :x => each(>(0))), gx)
+    # a Bool column as a condition
+    gb = group_by(Table(; g = [1, 1, 2], f = [true, false, true]), :g)
+    @test where(gb, :f).g == [1, 2] && gf(gf(where(gb, :f), :index), :codes) == [1, 2]
+    # missing keys
+    gm2 = group_by(Table(; k = um(Int)[1, missing, 1, missing], v = [1, 2, 3, 4]), :k)
+    r = where(gm2, t -> sum(t.v) > 5)
+    @test isequal(r.k, [missing, missing]) && r.v == [2, 4]
+    @test gf(gf(r, :index), :codes) == [1, 1] && gf(gf(r, :index), :ngroups) == 1
+    r = where(gm2, :v => each(isodd))
+    @test isequal(r.k, [1, 1]) && r.v == [1, 3] && gf(gf(r, :index), :ngroups) == 1
+    r = where(gm2, :k => each(ismissing))
+    @test isequal(r.k, [missing, missing]) && gf(gf(r, :index), :codes) == [1, 1]
+    # a missing condition result drops the row or the group
+    @test where(gm2, :k => each(x -> x === missing ? missing : true)).v == [1, 3]
+    # NaN
+    gn = group_by(Table(; g = [NaN, 1.0, NaN, 1.0], x = [NaN, 1.0, 2.0, NaN]), :g)
+    @test isequal(where(gn, :x => each(isnan)).x, [NaN, NaN])
+    @test where(gn, :x => each(>(0))).x == [1.0, 2.0]
+    r = where(gn, t -> nrow(t) == 2)
+    @test isequal(r.g, [NaN, 1.0, NaN, 1.0]) && gf(gf(r, :index), :ngroups) == 2
+    @test isequal(where(gn, :g => each(isnan)).g, [NaN, NaN])
+    # no rows, one row, one group, all missing, no groups
+    gz = group_by(Table(; a = Int[], x = Int[]), :a)
+    r = where(gz, :x => each(>(0)))
+    @test r isa GroupedTable && nrow(r) == 0 && gf(gf(r, :index), :ngroups) == 0
+    @test eltype(r.x) == Int && gf(r, :keys) == [:a]
+    @test where(gz) === gz
+    @test where(group_by(Table(; a = [1], x = [5]), :a), :x => each(>(1))).x == [5]
+    @test nrow(where(group_by(Table(; a = [1], x = [5]), :a), :x => each(>(5)))) == 0
+    @test where(group_by(Table(; a = [1, 1], x = [5, 6]), :a), :x => each(>(5))).x == [6]
+    @test nrow(where(group_by(Table(; a = [1, 2], x = [missing, missing]), :a),
+                     :x => each(>(1)))) == 0
+    @test nrow(where(group_by(Table(; a = [1, 2], x = [1, 2]), :a), :x => each(>(5)))) == 0
+    # no groups: acts as an ungrouped empty table
+    @test msg(() -> where(Table(; a = Int[], x = Int[]), :x => (x -> sum(x) > 1))) !==
+        nothing
+    @test msg(() -> where(gz, :x => (x -> sum(x) > 1))) ==
+        msg(() -> where(Table(; a = Int[], x = Int[]), :x => (x -> sum(x) > 1)))
+    ez = Table(; a = Int[], x = Int[])
+    @test msg(() -> where(ez, :zz => each(>(1)))) !== nothing
+    @test msg(() -> where(gz, :zz => each(>(1)))) == msg(() -> where(ez, :zz => each(>(1))))
+    @test msg(() -> where(ez, t -> 5)) !== nothing
+    @test msg(() -> where(gz, t -> 5)) == msg(() -> where(ez, t -> 5))
+    # Unicode and spaced names
+    gu = group_by(Table(; 組 = ["a", "b", "a"], var"unit price" = [1, 2, 3]), :組)
+    @test where(gu, Symbol("unit price") => each(>(1))).組 == ["b", "a"]
+    @test where(gu, t -> sum(t.var"unit price") > 3).var"unit price" == [1, 3]
+    # two keys
+    g2k = group_by(Table(; a = [1, 1, 2, 2], b = ["x", "y", "x", "x"], v = 1:4), :a, :b)
+    r = where(g2k, t -> nrow(t) > 1)
+    @test r.v == [3, 4] && gf(gf(r, :index), :ngroups) == 1
+    # sort = false keeps the group order of the original index
+    g0 = group_by(tg, :g; sort = false)
+    r = where(g0, :x => each(>(1)))
+    @test r.x == [2, 3, 4, 5] && gf(gf(r, :index), :codes) == [2, 1, 2, 1]
+    @test gf(gf(r, :index), :perm) == [2, 4, 1, 3]
+    @test gf(gf(r, :index), :starts) == [1, 3, 5]
+    r = where(g0, :x => each(==(2)))
+    @test r.g == ["a"] && gf(gf(r, :index), :codes) == [1]
+    # Sorted groups: the index equals a fresh group_by.
+    rng = StableRNG(4); n = 1000
+    d = Table(; g = [Base.rand(rng, 1:30) for _ in 1:n], x = collect(1:n))
+    cnt = Dict{Int,Int}()
+    for k in d.g
+        cnt[k] = get(cnt, k, 0) + 1
+    end
+    keep = [cnt[k] >= 34 for k in d.g]
+    got = where(group_by(d, :g), t -> nrow(t) >= 34)
+    @test got.x == d.x[keep] && gf(gf(got, :index), :ngroups) == count(>=(34), values(cnt))
+    @test resindex(got) == freshindex(got, true)
+    for srt in (true, false), rep in 1:3
+        m = 600
+        dm = Table(; k1 = um(Int)[Base.rand(rng) < 0.1 ? missing : Base.rand(rng, 1:6)
+                                  for _ in 1:m],
+                     k2 = [Base.rand(rng, ("a", "b", "c")) for _ in 1:m],
+                     f = [Base.rand(rng) < 0.6 for _ in 1:m], x = collect(1:m))
+        for kk in ((:k1,), (:k2,), (:k1, :k2))
+            gt = group_by(dm, kk...; sort = srt)
+            r = where(gt, :f)
+            @test r.x == dm.x[dm.f] && r isa GroupedTable
+            # reference: partition by key, in the original group order
+            ks = [Tuple(getproperty(dm, k)[i] for k in kk) for i in 1:m]
+            gi0 = gf(gt, :index)
+            old = Dict{Any,Int}(ks[i] => gi0.codes[i] for i in 1:m)
+            alive = sort(unique(old[ks[i]] for i in 1:m if dm.f[i]))
+            rank = Dict(c => j for (j, c) in enumerate(alive))
+            @test gf(gf(r, :index), :codes) == [rank[old[ks[i]]] for i in 1:m if dm.f[i]]
+            srt && @test resindex(r) == freshindex(r, true)
+            # per-group function: keep groups with more than 40 rows
+            c2 = Dict{Any,Int}()
+            for k in ks
+                c2[k] = get(c2, k, 0) + 1
+            end
+            r2 = where(gt, t -> nrow(t) > 40)
+            @test r2.x == [dm.x[i] for i in 1:m if c2[ks[i]] > 40]
+            srt && @test resindex(r2) == freshindex(r2, true)
+        end
+    end
+    # forms, input unchanged, types
+    @test same_table(check_forms_agree(where, gx, :x => each(>(2))),
+                     where(gx, :x => each(>(2))))
+    @test same_table(gx |> where(t -> sum(t.x) > 6), where(gx, t -> sum(t.x) > 6))
+    @test gx |> where() === gx
+    check_grouped_input_unchanged(g -> where(g, :x => each(>(2))), gx)
+    check_grouped_input_unchanged(g -> where(g, t -> sum(t.x) > 6), gx)
+    check_input_unchanged(x -> where(group_by(x, :g), :x => each(>(2))), tg)
+    zw = check_grouped_input_unchanged(g -> where(g, :x => (x -> (x .= 0; x .> -1))), gx)
+    @test zw.x == [1, 2, 3, 4, 5] && tg.x == [1, 2, 3, 4, 5]
+    @test gf(gf(where(gx, :x => each(>(2))), :parent), :columns)[2] !== tg.x
+    check_concrete_eltypes(where(gx, :x => each(>(2))))
+    check_concrete_eltypes(where(gm2, :v => each(isodd)))
+    # inner pieces
+    k0 = fill(true, 2)
+    @test @inferred(TableOps._and!(k0, [true, false], 1, (gx, 1))) === k0
+    @test k0 == [true, false]
+    @test msg(() -> TableOps._and!(fill(true, 2), Any[true, 7], 3, (gx, 2))) ==
+        "where: a condition must give true, false or missing. Got condition 3 gave 7 " *
+        "of type Int64 in row 2 of group g = \"b\". Return Bool values, for example " *
+        ":x => each(>(1))."
+    @test msg(() -> TableOps._and!(fill(true, 2), Any[true, 7], 3, nothing)) ==
+        "where: a condition must give true, false or missing. Got condition 3 gave 7 " *
+        "of type Int64 in row 2. Return Bool values, for example :x => each(>(1))."
+    @test msg(() -> TableOps._andcond!(fill(true, 2), 1.5, 1, true, (gx, 1))) ==
+        "where: a condition must give true, false or missing. Got condition 1 gave 1.5 " *
+        "of type Float64 in group g = \"a\". Return Bool values, for example " *
+        ":x => each(>(1))."
+    # errors name the group
+    @test msg(() -> where(gx, :x => (x -> sum(x) > 6))) ==
+        "where: a condition on columns must give one value per row. Got condition 1 " *
+        "gave false for 2 rows in group g = \"a\". Write :x => each(f) to test each " *
+        "value, or a function of the table such as t -> … for one value for the whole " *
+        "group."
+    @test msg(() -> where(gx, :x => (x -> true), :x => each(>(0)))) ==
+        "where: a condition on columns must give one value per row. Got condition 1 " *
+        "gave true for 2 rows in group g = \"a\". Write :x => each(f) to test each " *
+        "value, or a function of the table such as t -> … for one value for the whole " *
+        "group."
+    @test msg(() -> where(gx, :x => each(>(0)), :x => (x -> missing))) ==
+        "where: a condition on columns must give one value per row. Got condition 2 " *
+        "gave missing for 2 rows in group g = \"a\". Write :x => each(f) to test each " *
+        "value, or a function of the table such as t -> … for one value for the whole " *
+        "group."
+    @test msg(() -> where(gx, :x => each(identity))) ==
+        "where: a condition must give true, false or missing. Got condition 1 gave 2 " *
+        "of type Int64 in row 1 of group g = \"a\". Return Bool values, for example " *
+        ":x => each(>(1))."
+    @test msg(() -> where(gx, t -> 5)) ==
+        "where: a condition must give true, false or missing. Got condition 1 gave 5 " *
+        "of type Int64 in group g = \"a\". Return Bool values, for example " *
+        ":x => each(>(1))."
+    @test msg(() -> where(gx, :x => each(>(0)), t -> "yes")) ==
+        "where: a condition must give true, false or missing. Got condition 2 gave " *
+        "\"yes\" of type String in group g = \"a\". Return Bool values, for example " *
+        ":x => each(>(1))."
+    @test msg(() -> where(gx, :x => (x -> Bool[true, false, true]))) ==
+        "where: a condition has the wrong length. Got condition 1 has 3 rows, the " *
+        "group g = \"a\" has 2. Return one value per row, or use :x => each(f)."
+    @test msg(() -> where(gx, t -> [true, false, true, false])) ==
+        "where: a condition has the wrong length. Got condition 1 has 4 rows, the " *
+        "group g = \"a\" has 2. Return one true or false per row, or a single one for " *
+        "every row."
+    @test msg(() -> where(gx, t -> Bool[])) ==
+        "where: a condition has the wrong length. Got condition 1 has 0 rows, the " *
+        "group g = \"a\" has 2. Return one true or false per row, or a single one for " *
+        "every row."
+    @test msg(() -> where(gm2, :v => (x -> Bool[true]))) ==
+        "where: a condition on columns must give one value per row. Got condition 1 " *
+        "gave true for 2 rows in group k = 1. Write :x => each(f) to test each value, " *
+        "or a function of the table such as t -> … for one value for the whole group."
+    @test msg(() -> where(gm2, t -> t.v[1:0])) ==
+        "where: a condition has the wrong length. Got condition 1 has 0 rows, the " *
+        "group k = 1 has 2. Return one true or false per row, or a single one for " *
+        "every row."
+    @test msg(() -> where(g2k, t -> 7)) ==
+        "where: a condition must give true, false or missing. Got condition 1 gave 7 " *
+        "of type Int64 in group a = 1, b = \"x\". Return Bool values, for example " *
+        ":x => each(>(1))."
+    @test msg(() -> where(tg, :x => (x -> sum(x) > 6))) ==
+        "where: a condition on columns must give one value per row. Got condition 1 " *
+        "gave true for 5 rows. Write :x => each(f) to test each value, or a function " *
+        "of the table such as t -> … for one value for the whole table."
+    @test msg(() -> where(tg, :x => each(>(0)), :x => (x -> Bool[true, false]))) ==
+        "where: a condition has the wrong length. Got condition 2 has 2 rows, the " *
+        "table has 5. Return one value per row, or use :x => each(f)."
+    @test msg(() -> where(tg, :x => each(identity))) ==
+        "where: a condition must give true, false or missing. Got condition 1 gave 1 " *
+        "of type Int64 in row 1. Return Bool values, for example :x => each(>(1))."
+    @test msg(() -> where(tg, t -> 5)) ==
+        "where: a condition must give true, false or missing. Got condition 1 gave 5 " *
+        "of type Int64. Return Bool values, for example :x => each(>(1))."
+    @test msg(() -> where(tg, :zz => each(>(1)))) !== nothing
+    @test msg(() -> where(gx, :zz => each(>(1)))) == msg(() -> where(tg, :zz => each(>(1))))
+    @test msg(() -> where(tg; a = 1)) !== nothing
+    @test msg(() -> where(gx; a = 1)) == msg(() -> where(tg; a = 1))
+    @test msg(() -> where(tg, 5)) !== nothing
+    @test msg(() -> where(gx, 5)) == msg(() -> where(tg, 5))
+    # the same checks in a group of the pipe form
+    @test msg(() -> gx |> where(t -> 5)) == msg(() -> where(gx, t -> 5))
+end
+
+@testset "mixes element types inside a group" begin
+    gq = group_by(Table(; g = ["a", "b"], x = [1, 2]), :g)
+    @test msg(() -> TableOps._groupvec(:mutate, :z, Any[1, 2.0], 2, (gq, 2))) ==
+        "mutate: a column mixes element types. Got z holds Int64 and Float64 in group " *
+        "g = \"b\". Give the column one element type, for example by converting the " *
+        "values."
+    @test msg(() -> TableOps._groupvec(:mutate, :z, Any[1, 2.0], 2, nothing)) ==
+        "mutate: a column mixes element types. Got z holds Int64 and Float64. " *
+        "Give the column one element type, for example by converting the values."
+    @test msg(() -> mutate(gq; z = :x => (x -> Any[x[1], "s"]))) ==
+        "mutate: a column mixes element types. Got z holds Int64 and String in group " *
+        "g = \"a\". Give the column one element type, for example by converting the " *
+        "values."
+    @test msg(() -> mutate(Table(; x = [1]); z = :x => (x -> Any[x[1], "s"]))) ==
+        "mutate: a column mixes element types. Got z holds Int64 and String. " *
+        "Give the column one element type, for example by converting the values."
+end
+
+@testset "grouped distinct" begin
+    ix(r, f) = getfield(getfield(r, :index), f)
+    u = Table(; g = ["a", "a", "b", "b"], v = [1, 1, 1, 2])
+    gu = group_by(u, :g)
+    r_all = distinct(gu, :g, :v)
+    r = r_all
+    @test r isa GroupedTable && r.g == ["a", "b", "b"] && r.v == [1, 1, 2]
+    @test ix(r, :codes) == [1, 2, 2] && ix(r, :starts) == [1, 2, 4]
+    @test same_table(distinct(gu), r) && same_table(distinct(gu, everything()), r)
+    r = distinct(gu, :g; keep_all = true)
+    @test r isa GroupedTable && r.g == ["a", "b"] && r.v == [1, 1]
+    @test ix(r, :codes) == [1, 2] && names(r) == [:g, :v]
+    @test names(distinct(gu, :v, :g)) == [:v, :g]
+    @test distinct(gu, :v, :g).v == [1, 1, 2]
+    @test names(distinct(gu, :g)) == [:g] && distinct(gu, :g).g == ["a", "b"]
+    @test names(distinct(gu, :g, :v; keep_all = true)) == [:g, :v]
+    @test distinct(gu, :g) isa GroupedTable && gf(distinct(gu, :g), :keys) == [:g]
+    # the same value in two groups stays in both
+    @test distinct(gu, :g, :v).v == [1, 1, 2]
+    # missing keys and values
+    gk = group_by(Table(; k = um(Int)[missing, 1, missing, 1],
+                          v = um(Int)[1, 1, 1, missing]), :k)
+    r = distinct(gk, :k, :v)
+    @test isequal(r.k, [missing, 1, 1]) && isequal(r.v, [1, 1, missing])
+    @test ix(r, :codes) == [2, 1, 1] && ix(r, :ngroups) == 2
+    # NaN and -0.0 keys
+    gnn = group_by(Table(; g = [NaN, NaN, 0.0, -0.0], v = [1, 1, 2, 2]), :g)
+    r = distinct(gnn, :g, :v)
+    @test isequal(r.g, [NaN, 0.0]) && r.v == [1, 2] && ix(r, :ngroups) == 2
+    # no rows, one row, one group, two keys
+    @test distinct(group_by(Table(; a = Int[], v = Int[]), :a)).a == Int[]
+    @test ix(distinct(group_by(Table(; a = Int[], v = Int[]), :a)), :ngroups) == 0
+    @test distinct(group_by(Table(; a = [1], v = [2]), :a)).v == [2]
+    r = distinct(group_by(Table(; a = [1, 1, 1], v = [2, 2, 3]), :a))
+    @test r.v == [2, 3] && ix(r, :codes) == [1, 1]
+    g2k = group_by(Table(; a = [1, 1, 1, 2], b = ["x", "x", "y", "x"], v = [1, 1, 1, 1]),
+                   :a, :b)
+    r = distinct(g2k, :a, :b)
+    @test r.a == [1, 1, 2] && r.b == ["x", "y", "x"] && ix(r, :ngroups) == 3
+    @test msg(() -> distinct(g2k, :a, :v)) ==
+        "distinct: a group column is missing from the picks. Got :b. Pick it too, or " *
+        "call ungroup first."
+    @test msg(() -> distinct(g2k, :b, :v)) ==
+        "distinct: a group column is missing from the picks. Got :a. Pick it too, or " *
+        "call ungroup first."
+    # Unicode and spaced names
+    gw = group_by(Table(; 組 = ["a", "b", "a", "a"], var"unit price" = [1, 1, 1, 2]), :組)
+    r = distinct(gw)
+    @test r.組 == ["a", "b", "a"] && r.var"unit price" == [1, 1, 2]
+    @test msg(() -> distinct(gw, Symbol("unit price"))) ==
+        "distinct: a group column is missing from the picks. Got :組. Pick it too, or " *
+        "call ungroup first."
+    # errors
+    @test msg(() -> distinct(gu, :v)) ==
+        "distinct: a group column is missing from the picks. Got :g. Pick it too, or " *
+        "call ungroup first."
+    @test msg(() -> distinct(gu, :v; keep_all = true)) == msg(() -> distinct(gu, :v))
+    @test msg(() -> distinct(u; keep_all = 1)) !== nothing
+    @test msg(() -> distinct(gu; keep_all = 1)) == msg(() -> distinct(u; keep_all = 1))
+    @test msg(() -> distinct(u, :zz)) !== nothing
+    @test msg(() -> distinct(gu, :zz)) == msg(() -> distinct(u, :zz))
+    @test msg(() -> distinct(u, startswith("zz"))) !== nothing
+    @test msg(() -> distinct(gu, startswith("zz"))) ==
+        msg(() -> distinct(u, startswith("zz")))
+    # forms, input unchanged, types
+    @test same_table(check_forms_agree(distinct, gu, :g, :v), r_all)
+    @test same_table(gu |> distinct(), r_all)
+    check_grouped_input_unchanged(g -> distinct(g, :g, :v), gu)
+    check_grouped_input_unchanged(g -> distinct(g; keep_all = true), gu)
+    check_input_unchanged(x -> distinct(group_by(x, :g), :g, :v), u)
+    check_concrete_eltypes(r_all)
+    check_concrete_eltypes(distinct(gk, :k, :v))
+    @test gf(gf(r_all, :parent), :columns)[1] !== u.g
+    # The index equals a fresh group_by, both sort modes.
+    rng = StableRNG(11)
+    for srt in (true, false), rep in 1:3
+        m = 500
+        dm = Table(; k1 = um(Int)[Base.rand(rng) < 0.1 ? missing : Base.rand(rng, 1:5)
+                                  for _ in 1:m],
+                     k2 = [Base.rand(rng, ("a", "b")) for _ in 1:m],
+                     v = [Base.rand(rng, 1:4) for _ in 1:m], w = collect(1:m))
+        for kk in ((:k1,), (:k1, :k2))
+            gt = group_by(dm, kk...; sort = srt)
+            picks = (kk..., :v)
+            r = distinct(gt, picks...; keep_all = true)
+            seen = Set{Any}(); rows = Int[]
+            for i in 1:m
+                k = Tuple(getproperty(dm, p)[i] for p in picks)
+                k in seen || (push!(seen, k); push!(rows, i))
+            end
+            @test r.w == dm.w[rows] && r isa GroupedTable
+            @test resindex(r) == freshindex(r, srt)
+            r2 = distinct(gt, picks...)
+            @test names(r2) == [picks...] && r2.v == dm.v[rows]
+            @test resindex(r2) == freshindex(r2, srt)
+        end
+    end
 end

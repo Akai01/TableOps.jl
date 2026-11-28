@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `name = t -> …`); a result of length 1 is repeated for the group; results of
   different groups must have the same element type; a group column cannot be
   changed.
+- `where` and `distinct` on a grouped table work per group: a condition sees the
+  whole group, a function of the table may give one value for the group
+  (`where(gt, t -> sum(t.x) > 3)` keeps whole groups), groups left with no rows
+  disappear, and `distinct` needs the group columns among its picks.
 - `select`, `rename`, `relocate` and `pull` accept a grouped table; `select`
   refuses to drop a group column and, like `rename`, follows a renamed one.
 - `slice_sample`: a reproducible random sample of rows; `rng` is required,

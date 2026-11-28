@@ -35,6 +35,16 @@ result never shares columns with the input.
 Conditions are positional; to add a column use [`mutate`](@ref). The form
 `where (x)`, with a space, does not parse.
 
+# Grouped tables
+
+On a [`GroupedTable`](@ref) every condition is evaluated for each group, as if the
+group were the table: a condition on columns gives one value per row of the group,
+and a function of the table may give one value for the whole group, so
+`where(gt, t -> sum(t.x) > 3)` keeps whole groups. A condition sees the whole group,
+not the rows that earlier conditions kept. The rows stay in table order, the result
+is grouped, and a group left with no rows is gone from it (the other groups keep
+their order). An error names the group.
+
 # Examples
 ```jldoctest
 julia> using TableOps
@@ -50,6 +60,13 @@ julia> pull(t |> where(tt -> tt.a .< 3), :b)
 2-element Vector{String}:
  "y"
  "z"
+
+julia> gt = group_by(Table(; g = ["b", "a", "b"], x = [1, 2, 3]), :g);
+
+julia> pull(where(gt, tt -> sum(tt.x) > 3), :x)
+2-element Vector{Int64}:
+ 1
+ 3
 ```
 """
 function where(x, rest...; kw...)
@@ -89,46 +106,49 @@ function _where_rows(t::Table, specs::Vector{ColSpec})::Vector{Int}
 end
 
 # The call into _and! is the barrier for the typed loop.
-function _andcond!(keep::AbstractVector{Bool}, r, k::Int, whole::Bool)
+function _andcond!(keep::AbstractVector{Bool}, r, k::Int, whole::Bool, grp = nothing)
     n = length(keep)
     if r isa AbstractVector
-        length(r) == n && return _and!(keep, r, k)
-        length(r) == 1 || _badcondlength(k, length(r), n, whole)
-        whole || _onepercol(k, r[1], n)
+        length(r) == n && return _and!(keep, r, k, grp)
+        length(r) == 1 || _badcondlength(k, length(r), n, whole, grp)
+        whole || _onepercol(k, r[1], n, grp)
         r = r[1]
     else
-        whole || _onepercol(k, r, n)
+        whole || _onepercol(k, r, n, grp)
     end
     r === true && return keep
     (r === false || r === missing) && return fill!(keep, false)
-    _notbool(k, r, nothing)
+    _notbool(k, r, nothing, grp)
 end
 
-function _and!(keep::AbstractVector{Bool}, r::AbstractVector, k::Int)
+function _and!(keep::AbstractVector{Bool}, r::AbstractVector, k::Int, grp = nothing)
     for i in eachindex(keep)
         x = r[i]
         x === true && continue
-        (x === false || x === missing) ? (keep[i] = false) : _notbool(k, x, i)
+        (x === false || x === missing) ? (keep[i] = false) : _notbool(k, x, i, grp)
     end
     keep
 end
 
-function _notbool(k::Int, x, i::Union{Int,Nothing})
-    at = i === nothing ? "" : " in row $i"
+function _notbool(k::Int, x, i::Union{Int,Nothing}, grp = nothing)
+    at = i === nothing ? _ingroup(grp) :
+        " in row $i" * (grp === nothing ? "" : " of group $(_grplabel(grp))")
     _argerror(:where, "a condition must give true, false or missing",
         Text("condition $k gave $(_fmt_value(x)) of type $(typeof(x))$at"),
         "Return Bool values, for example :x => each(>(1)).")
 end
 
-_onepercol(k::Int, x, n::Int) = _argerror(:where,
+_onepercol(k::Int, x, n::Int, grp = nothing) = _argerror(:where,
     "a condition on columns must give one value per row",
-    Text("condition $k gave $(_fmt_value(x)) for $n $(n == 1 ? "row" : "rows")"),
+    Text("condition $k gave $(_fmt_value(x)) for $n $(n == 1 ? "row" : "rows")" *
+         _ingroup(grp)),
     "Write :x => each(f) to test each value, or a function of the table " *
-    "such as t -> … for one value for the whole table.")
+    "such as t -> … for one value for the whole $(grp === nothing ? "table" : "group").")
 
-_badcondlength(k::Int, m::Int, n::Int, whole::Bool) = _argerror(:where,
+_badcondlength(k::Int, m::Int, n::Int, whole::Bool, grp = nothing) = _argerror(:where,
     "a condition has the wrong length",
-    Text("condition $k has $m rows, the table has $n"),
+    Text("condition $k has $m rows, the " *
+         (grp === nothing ? "table" : "group $(_grplabel(grp))") * " has $n"),
     whole ? "Return one true or false per row, or a single one for every row." :
         "Return one value per row, or use :x => each(f).")
 
@@ -276,6 +296,10 @@ and the value of the first row is kept. A vector or tuple cell holding `-0.0`
 differs from one holding `0.0`. A pick that picks no column is an error, because a
 table without columns has no rows. The result never shares columns with the input.
 
+On a [`GroupedTable`](@ref) the key is the picks, which must include every group
+column, so each group is made distinct on its own; the first row of each key stays,
+in the original order, and the result is grouped. A missing group column is an error.
+
 # Examples
 ```jldoctest
 julia> using TableOps
@@ -289,6 +313,13 @@ julia> pull(distinct(d, :a), :a)
 
 julia> nrow(d |> distinct())
 2
+
+julia> gt = group_by(Table(; g = ["a", "a", "b"], v = [1, 1, 1]), :g);
+
+julia> pull(distinct(gt, :g, :v), :g)
+2-element Vector{String}:
+ "a"
+ "b"
 ```
 """
 function distinct(x, rest...; keep_all = false)
@@ -305,11 +336,15 @@ end
 
 function _distinct(t::Table, picks::Tuple, keep_all::Bool)::Table
     isempty(picks) && ncol(t) == 0 && return _take(t, Int[])
+    names, kcols = _distinctcols(t, picks)
+    _take(keep_all ? t : _newtable(copy(names), kcols), _firstrows(kcols))
+end
+
+function _distinctcols(t::Table, picks::Tuple)
     names = isempty(picks) ? getfield(t, :names) : _pickall(:distinct, picks, t)
     isempty(names) && _argerror(:distinct, "no columns picked", Text("an empty selection"),
         "Name at least one column, or call distinct(t) for all of them.")
-    kcols = AbstractVector[_column(t, n, :distinct) for n in names]
-    _take(keep_all ? t : _newtable(copy(names), kcols), _firstrows(kcols))
+    names, AbstractVector[_column(t, n, :distinct) for n in names]
 end
 
 _firstrows(cols::Vector{AbstractVector}) = encode_keys(cols; sort = false)[3]
