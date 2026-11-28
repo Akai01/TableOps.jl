@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whole group, a function of the table may give one value for the group
   (`where(gt, t -> sum(t.x) > 3)` keeps whole groups), groups left with no rows
   disappear, and `distinct` needs the group columns among its picks.
+- `slice`, `slice_head`, `slice_tail`, `slice_min`, `slice_max`, `slice_sample` and
+  `arrange` on a grouped table: the slice verbs run per group and return the rows
+  group by group; `arrange(...; by_group = true)` orders by group first.
 - `select`, `rename`, `relocate` and `pull` accept a grouped table; `select`
   refuses to drop a group column and, like `rename`, follows a renamed one.
 - `slice_sample`: a reproducible random sample of rows; `rng` is required,

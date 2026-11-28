@@ -305,8 +305,7 @@ On a [`GroupedTable`](@ref) every specification, a constant or a vector included
 is evaluated once per group, in group order. A column function gets views of the
 group's rows (`SubArray`s; `collect` one if you need a `Vector`), a function of
 the table gets a `Table` of those views. The views are of copies of the columns,
-so changing them does not change the table (with no groups, a specification gets
-the table's own, empty, columns). A result of length 1 is repeated for the group,
+so changing them does not change the table. A result of length 1 is repeated for the group,
 any other length must be the size of the group (a vector value too: with groups
 of equal size it is repeated in every group), and later specifications see
 earlier results. The result is grouped by the same index. A group column cannot

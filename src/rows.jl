@@ -43,7 +43,9 @@ and a function of the table may give one value for the whole group, so
 `where(gt, t -> sum(t.x) > 3)` keeps whole groups. A condition sees the whole group,
 not the rows that earlier conditions kept. The rows stay in table order, the result
 is grouped, and a group left with no rows is gone from it (the other groups keep
-their order). An error names the group.
+their order). A column function gets views of the group's rows; with no groups each
+condition runs once on the empty columns, as on an ungrouped table. An error names
+the group.
 
 # Examples
 ```jldoctest
@@ -205,6 +207,12 @@ that `isless` can compare, such as numbers, strings, symbols or dates.
 `by_group = true` is for grouped tables and is an error on a plain `Table`. The
 result never shares columns with the input.
 
+# Grouped tables
+
+On a [`GroupedTable`](@ref) the whole table is sorted and the groups are ignored, and
+the result stays grouped. With `by_group = true` the rows are ordered by group first,
+in group order, and by the keys within each group (stable, as above).
+
 # Examples
 ```jldoctest
 julia> using TableOps
@@ -298,7 +306,8 @@ table without columns has no rows. The result never shares columns with the inpu
 
 On a [`GroupedTable`](@ref) the key is the picks, which must include every group
 column, so each group is made distinct on its own; the first row of each key stays,
-in the original order, and the result is grouped. A missing group column is an error.
+in the original order, and the result is grouped. A group column left out of the
+picks is an error.
 
 # Examples
 ```jldoctest
@@ -363,18 +372,21 @@ function _rownumbers(rows)
 end
 
 # Mixed integer types compare exactly, with no conversion.
-function _checkrows(rows::AbstractVector, N::Int)
+function _checkrows(rows::AbstractVector, N::Int, grp = nothing)
     isempty(rows) && return
     lo, hi = extrema(rows)
     1 <= lo && hi <= N && return
-    _badrow(rows, N)
+    _badrow(rows, N, grp)
 end
 
 # findfirst fails on ranges whose length overflows Int.
-function _badrow(rows::AbstractVector, N::Int)
+function _badrow(rows::AbstractVector, N::Int, grp = nothing)
     for r in rows
-        (r < 1 || r > N) && _argerror(:slice, "row number out of range", r,
+        (r < 1 || r > N) || continue
+        grp === nothing && _argerror(:slice, "row number out of range", r,
             N == 0 ? "The table has no rows." : "The table has $N rows, numbered 1 to $N.")
+        _argerror(:slice, "row number out of range", Text(_fmt_value(r) * _ingroup(grp)),
+            "The group has $N rows, numbered 1 to $N.")
     end
 end
 
@@ -401,6 +413,14 @@ rows by a condition use [`where`](@ref).
 In the pipe form the row numbers are checked when `slice(rows)` is called and
 their range when the result is applied to a table. The result never shares
 columns with the input.
+
+# Grouped tables
+
+On a [`GroupedTable`](@ref) the row numbers count within each group, as if the group
+were the table, so `slice(gt, 1)` keeps the first row of every group. The rows come
+group by group, in group order, each group in the order given, and the result is
+grouped. A number outside a group's rows is an error that names the group; to take at
+most `n` rows of each group use [`slice_head`](@ref).
 
 # Examples
 ```jldoctest
@@ -442,6 +462,12 @@ more (any integer type, but not `Bool`) and is required. `n = 0` gives no rows
 and keeps the column types; an `n` larger than the number of rows returns all
 rows. The result never shares columns with the input.
 
+# Grouped tables
+
+On a [`GroupedTable`](@ref) the first `n` rows of each group are kept, so a group with
+fewer rows keeps all of them. The rows come group by group, in group order, and the
+result is grouped.
+
 # Examples
 ```jldoctest
 julia> using TableOps
@@ -477,6 +503,12 @@ a whole number of 0 or more (any integer type, but not `Bool`) and is
 required. `n = 0` gives no rows and keeps the column types; an `n` larger than
 the number of rows returns all rows. The result never shares columns with the
 input.
+
+# Grouped tables
+
+On a [`GroupedTable`](@ref) the last `n` rows of each group are kept, so a group with
+fewer rows keeps all of them. The rows come group by group, in group order, each group
+in its original order, and the result is grouped.
 
 # Examples
 ```jldoctest
@@ -538,6 +570,14 @@ error that shows both numbers; drop the `missing` rows first with
 `missing`, that `isless` can compare. The result never shares columns with the
 input.
 
+# Grouped tables
+
+On a [`GroupedTable`](@ref) each group is ranked on its own, as if it were the table:
+the `n` rows with the smallest values of each group are kept, with `with_ties` applied
+per group. The rows come group by group, in group order, each group in ranked order,
+and the result is grouped. The error for too few values that are not `missing` names
+the group.
+
 # Examples
 ```jldoctest
 julia> using TableOps
@@ -586,6 +626,14 @@ error that shows both numbers; drop the `missing` rows first with
 `missing`, that `isless` can compare. The result never shares columns with the
 input.
 
+# Grouped tables
+
+On a [`GroupedTable`](@ref) each group is ranked on its own, as if it were the table:
+the `n` rows with the largest values of each group are kept, with `with_ties` applied
+per group. The rows come group by group, in group order, each group in ranked order,
+and the result is grouped. The error for too few values that are not `missing` names
+the group.
+
 # Examples
 ```jldoctest
 julia> using TableOps
@@ -618,12 +666,23 @@ function _minmax_rows(verb::Symbol, t::Table, col::Symbol, n::Int, ties::Bool,
                       desc::Bool)
     v = _column(t, col, verb)
     _checksortable(verb, col, v)
+    _minmax_rows(verb, v, col, n, ties, desc)
+end
+
+# v may be a view of a group; grp is (gt, g) inside a group.
+function _minmax_rows(verb::Symbol, v::AbstractVector, col::Symbol, n::Int, ties::Bool,
+                      desc::Bool, grp = nothing)
     N = length(v)
     m = count(!ismissing, v)
-    n > m && m < N && _argerror(verb, "too few values that are not missing",
-        Text("$col has $m of them, n = $n"),
-        "Use n = $m or less, or drop the missing rows first with " *
-        "where(t, $(repr(col)) => each(!ismissing)).")
+    n > m && m < N && (grp === nothing ?
+        _argerror(verb, "too few values that are not missing",
+            Text("$col has $m of them, n = $n"),
+            "Use n = $m or less, or drop the missing rows first with " *
+            "where(t, $(repr(col)) => each(!ismissing)).") :
+        _argerror(verb, "too few values that are not missing",
+            Text("$col has $m of them$(_ingroup(grp)), n = $n"),
+            "Use a smaller n, or drop the missing rows first with " *
+            "where(gt, $(repr(col)) => each(!ismissing))."))
     k = min(n, m)
     k == 0 && return Int[]
     o = _sortpass(v, collect(1:N), desc)::Vector{Int}
@@ -683,6 +742,14 @@ shares columns with the input.
 
 Without replacement every ordered sample of `n` rows is equally likely. The
 sample uses memory proportional to the number of rows.
+
+# Grouped tables
+
+On a [`GroupedTable`](@ref) `n` rows are drawn from each group, group by group in group
+order, with the one `rng` advancing from group to group. The rows come in the order
+drawn within each group and the result is grouped. Without replacement a group with
+fewer than `n` rows is an error that names the group, and nothing is drawn; use
+`replace = true` or a smaller `n`.
 
 # Examples
 The usual call (the sample depends on the generator):

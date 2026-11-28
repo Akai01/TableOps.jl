@@ -531,3 +531,72 @@ function _distinct(gt::GroupedTable, picks::Tuple, keep_all::Bool)::GroupedTable
     rows = _firstrows(kcols)
     _regroup(gt, _take(keep_all ? t : _newtable(copy(names), kcols), rows), rows)
 end
+
+# f(g, a, b) gives the local row numbers of group g.
+function _pickrows(gt::GroupedTable, f)::Vector{Int}
+    gi = getfield(gt, :index)
+    rows = Int[]
+    for g in 1:gi.ngroups
+        a, b = gi.starts[g], gi.starts[g + 1] - 1
+        for j in f(g, a, b)
+            push!(rows, gi.perm[a + j - 1])
+        end
+    end
+    rows
+end
+
+_slicegroups(gt::GroupedTable, rows::Vector{Int})::GroupedTable =
+    _regroup(gt, _take(getfield(gt, :parent), rows), rows)
+
+function _slice(gt::GroupedTable, rows::AbstractVector)::GroupedTable
+    # No groups means no rows: use the plain path.
+    getfield(getfield(gt, :index), :ngroups) == 0 && return _rewrap(
+        gt, _slice(getfield(gt, :parent), rows), getfield(gt, :keys))
+    pick(g, a, b) = (_checkrows(rows, b - a + 1, (gt, g)); rows)
+    _slicegroups(gt, _pickrows(gt, pick))
+end
+
+_slice_head(gt::GroupedTable, n::Int)::GroupedTable =
+    _slicegroups(gt, _pickrows(gt, (g, a, b) -> 1:min(n, b - a + 1)))
+
+_slice_tail(gt::GroupedTable, n::Int)::GroupedTable =
+    _slicegroups(gt, _pickrows(gt, (g, a, b) -> max(b - a + 2 - n, 1):(b - a + 1)))
+
+function _slice_minmax(verb::Symbol, gt::GroupedTable, col::Symbol, n::Int, ties::Bool,
+                       desc::Bool)::GroupedTable
+    gi = getfield(gt, :index)
+    v = _column(getfield(gt, :parent), col, verb)
+    _checksortable(verb, col, v)
+    sv = _gather(v, gi.perm)
+    _slicegroups(gt, _pickrows(gt, (g, a, b) -> _minmax_rows(
+        verb, view(sv, a:b), col, n, ties, desc, (gt, g))))
+end
+
+function _toofew(gt::GroupedTable, g::Int, n::Int, N::Int, shown)
+    _argerror(:slice_sample, "n is larger than the number of rows",
+        Text("n = $shown with $N rows in group $(_grplabel((gt, g)))"),
+        "Use a smaller n, or replace = true to sample with replacement.")
+end
+
+function _slice_sample(gt::GroupedTable, n::Int, rng, replace::Bool,
+                       shown = n)::GroupedTable
+    gi = getfield(gt, :index)
+    # No groups means no rows: use the plain path.
+    gi.ngroups == 0 && return _rewrap(gt, _slice_sample(getfield(gt, :parent), n, rng,
+        replace, shown), getfield(gt, :keys))
+    if !replace
+        for g in 1:gi.ngroups
+            N = gi.starts[g + 1] - gi.starts[g]
+            n > N && _toofew(gt, g, n, N, shown)
+        end
+    end
+    _slicegroups(gt, _pickrows(gt, (g, a, b) -> _sample_rows(rng, b - a + 1, n, replace)))
+end
+
+function _arrange(gt::GroupedTable, keys, by_group::Bool)::GroupedTable
+    t = getfield(gt, :parent)
+    gi = getfield(gt, :index)
+    p = _arrange_rows(:arrange, t, keys)
+    by_group && (p = p[GroupIndex(gi.codes[p], gi.ngroups).perm])
+    _regroup(gt, _take(t, p), p)
+end
