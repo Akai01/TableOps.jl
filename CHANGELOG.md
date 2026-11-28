@@ -18,7 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `slice`, `slice_head` and `slice_tail`: rows by number (out of range is an
   error that shows the valid range), the first or the last `n` rows.
 - `distinct`: the first row of each distinct key, in order; `missing` is one
-  value, `NaN` equals `NaN` and `-0.0` equals `0.0`.
+  value, `NaN` equals `NaN` and `-0.0` equals `0.0`, also inside a `Complex`
+  key.
 - `arrange` and `desc`: a stable sort by several keys; `missing` last in
   both directions, `NaN` after `Inf`, `-0.0` and `0.0` tie.
 - `where`: keeps the rows where every condition is `true` (`false` and

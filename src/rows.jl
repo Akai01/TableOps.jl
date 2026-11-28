@@ -231,9 +231,13 @@ function _arrange_rows(verb::Symbol, t::Table, keys)::Vector{Int}
     p
 end
 
-function _checksortable(verb::Symbol, name::Symbol, col::AbstractVector)
+function _hasorder(col::AbstractVector)
     S = nonmissingtype(eltype(col))
-    S === Union{} || (isconcretetype(S) && hasmethod(isless, Tuple{S,S})) ||
+    S === Union{} || (isconcretetype(S) && hasmethod(isless, Tuple{S,S}))
+end
+
+function _checksortable(verb::Symbol, name::Symbol, col::AbstractVector)
+    _hasorder(col) ||
         _argerror(verb, "a sort key has no order",
             Text("$name with element type $(eltype(col))"),
             "Sort keys need one element type that isless can compare, such as " *
@@ -242,6 +246,7 @@ end
 
 _nz(x) = x
 _nz(x::AbstractFloat) = iszero(x) ? zero(x) : x
+_nz(z::Complex{<:AbstractFloat}) = complex(_nz(real(z)), _nz(imag(z)))
 _sortkey(col::AbstractVector) = col
 _sortkey(col::AbstractVector{<:Union{Missing,AbstractFloat}}) = map(_nz, col)
 
@@ -266,9 +271,10 @@ with `keep_all = true` it has every column of `t`, taken from the first row
 of each key.
 
 Keys are equal when they are `isequal` (so `missing` is one value and `NaN`
-equals `NaN`), with one addition: `-0.0` equals `0.0`, and the value of the
-first row is kept. A pick that picks no column is an error, because a table without
-columns has no rows. The result never shares columns with the input.
+equals `NaN`), with one addition: `-0.0` equals `0.0`, also inside a `Complex` key,
+and the value of the first row is kept. A vector or tuple cell holding `-0.0`
+differs from one holding `0.0`. A pick that picks no column is an error, because a
+table without columns has no rows. The result never shares columns with the input.
 
 # Examples
 ```jldoctest
@@ -306,39 +312,7 @@ function _distinct(t::Table, picks::Tuple, keep_all::Bool)::Table
     _take(keep_all ? t : _newtable(copy(names), kcols), _firstrows(kcols))
 end
 
-# Codes by first appearance; -0.0 and 0.0 are one key.
-function _codes(col::AbstractVector{T}) where {T}
-    d = Dict{T,Int}()
-    codes = Vector{Int}(undef, length(col))
-    for i in eachindex(col)
-        codes[i] = get!(d, _nz(col[i]), length(d) + 1)
-    end
-    codes, length(d)
-end
-
-function _combine(a::Vector{Int}, b::Vector{Int})
-    d = Dict{Tuple{Int,Int},Int}()
-    out = similar(a)
-    for i in eachindex(a)
-        out[i] = get!(d, (a[i], b[i]), length(d) + 1)
-    end
-    out, length(d)
-end
-
-# Phase 4 replaces the body by encode_keys(cols).
-function _firstrows(cols::Vector{AbstractVector})
-    codes, k = _codes(cols[1])
-    for j in 2:length(cols)
-        c, _ = _codes(cols[j])
-        codes, k = _combine(codes, c)
-    end
-    rows = Vector{Int}(undef, k)
-    seen = 0
-    for i in eachindex(codes)
-        codes[i] > seen && (seen += 1; rows[seen] = i)
-    end
-    rows
-end
+_firstrows(cols::Vector{AbstractVector}) = encode_keys(cols; sort = false)[3]
 
 _isrowno(x) = x isa Integer && !(x isa Bool)
 

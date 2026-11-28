@@ -429,6 +429,8 @@ end
     z = distinct(Table(; x = Any[-0.0, 0.0, 0.0f0, 1, 1.0, missing, missing]))
     @test isequal(z.x, Any[-0.0, 1, missing]) && z.x isa Vector{Any} && signbit(z.x[1])
     @test z.x[2] isa Int
+    z = distinct(Table(; z = [complex(-0.0, 0.0), complex(0.0, -0.0), 1.0 + 0im]))
+    @test nrow(z) == 2 && signbit(real(z.z[1]))
     z = distinct(Table(; x = [-0.0, 0.0, 1.0], y = [1, 1, 2]))
     @test z.x == [0.0, 1.0] && signbit(z.x[1]) && z.y == [1, 2]
     z = distinct(Table(; x = [0.0, -0.0, 1.0], y = [1, 1, 2]), :y; keep_all = true)
@@ -490,20 +492,23 @@ end
         ([1, 1, 2, 3, 3], 3)
     @test TableOps._codes(Int[]) == (Int[], 0)
     @test TableOps._codes([missing, missing]) == ([1, 1], 1)
-    @test @inferred(TableOps._combine([1, 2, 1], [1, 1, 2])) == ([1, 2, 3], 3)
-    @test TableOps._combine([1, 1, 2, 2], [1, 1, 1, 1]) == ([1, 1, 2, 2], 2)
+    @test @inferred(TableOps._merge([1, 2, 1], 2, [1, 1, 2], 2)) == ([1, 2, 3], 3)
+    @test TableOps._merge([1, 1, 2, 2], 2, [1, 1, 1, 1], 1) == ([1, 1, 2, 2], 2)
     # the pairs (1, 23) and (12, 3) must stay apart
-    @test @inferred(TableOps._combine([1, 12, 1, 12], [23, 3, 23, 3])) ==
+    @test @inferred(TableOps._merge([1, 12, 1, 12], 12, [23, 3, 23, 3], 23)) ==
         ([1, 2, 1, 2], 2)
-    @test TableOps._combine([1, 2, 1], [1, 2, 3]) == ([1, 2, 3], 3)
-    @test TableOps._combine([2, 1, 2], [1, 3, 1]) == ([1, 2, 1], 2)
-    # no arithmetic on codes: huge codes cannot wrap and collide
+    @test TableOps._merge([1, 2, 1], 2, [1, 2, 3], 3) == ([1, 2, 3], 3)
+    @test TableOps._merge([2, 1, 2], 2, [1, 3, 1], 3) == ([1, 2, 1], 2)
+    # the overflow path does no arithmetic on codes
     big_ = typemax(Int)
-    @test @inferred(TableOps._combine([big_, 1, big_], [big_, big_, big_])) ==
+    @test @inferred(TableOps._merge([big_, 1, big_], big_, [big_, big_, big_], big_)) ==
         ([1, 2, 1], 2)
-    @test TableOps._combine([big_ - 1, big_, 2], [2, 1, big_]) == ([1, 2, 3], 3)
-    # these pairs shared a key when (a - 1) * nb + b wrapped
-    @test TableOps._combine([1, 3], [5, 7]) == ([1, 2], 2)
+    @test TableOps._merge([big_ - 1, big_, 2], big_, [2, 1, big_], big_) == ([1, 2, 3], 3)
+    # pairs stay apart
+    @test TableOps._merge([1, 3], 3, [5, 7], 7) == ([1, 2], 2)
+    @test TableOps._merge(Int[], 0, Int[], 0) == (Int[], 0)
+    kb = 7; ka = typemax(Int) ÷ kb               # the guard at its edge
+    @test TableOps._merge([ka, 1], ka, [kb, 1], kb) == ([1, 2], 2)
     @test @inferred(TableOps._firstrows(AbstractVector[[1, 1, 2], ["a", "a", "b"]])) ==
         [1, 3]
     @test @inferred(TableOps._firstrows(AbstractVector[Int[]])) == Int[]
