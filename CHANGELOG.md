@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `slice`, `slice_head`, `slice_tail`, `slice_min`, `slice_max`, `slice_sample` and
   `arrange` on a grouped table: the slice verbs run per group and return the rows
   group by group; `arrange(...; by_group = true)` orders by group first.
+- `summarize` (alias `summarise`): one value per group, group columns first; a table
+  that is not grouped is one group, also with no rows; `grouped_reduce` is the
+  extension point for fast reductions.
 - `select`, `rename`, `relocate` and `pull` accept a grouped table; `select`
   refuses to drop a group column and, like `rename`, follows a renamed one.
 - `slice_sample`: a reproducible random sample of rows; `rng` is required,

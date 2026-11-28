@@ -13,6 +13,7 @@ include("checks.jl")
     include("test_columns.jl")
     include("test_rows.jl")
     include("test_grouping.jl")
+    include("test_summarize.jl")
     include("test_compat.jl")
 
     @testset "Aqua quality checks" begin

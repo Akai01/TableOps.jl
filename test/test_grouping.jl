@@ -1,7 +1,7 @@
 using Test, TableOps, StableRNGs
 import Tables
 isdefined(@__MODULE__, :same_table) || include("checks.jl")
-gf(x, f) = getfield(x, f)
+isdefined(@__MODULE__, :gf) || (gf(x, f) = getfield(x, f))
 
 @testset "GroupIndex" begin
     G = TableOps.GroupIndex
@@ -46,7 +46,7 @@ gf(x, f) = getfield(x, f)
 end
 
 ek(cols...; sort) = TableOps.encode_keys(AbstractVector[cols...]; sort)
-um(T) = Union{Missing,T}
+isdefined(@__MODULE__, :um) || (um(T) = Union{Missing,T})
 
 @testset "encode_keys single column" begin
     @test ek([3, 1, 3, 2, 1]; sort = true) == ([3, 1, 3, 2, 1], 3, [2, 4, 1])
@@ -1177,6 +1177,8 @@ end
         "slice_max: too few values that are not missing. Got zz has 1 of them in group " *
         "g = \"a\", n = 2. Use a smaller n, or drop the missing rows first with " *
         "where(gt, :zz => each(!ismissing))."
+    @test @inferred(TableOps._minmax_rows(:slice_min, view([3, 1, 2], 1:3), :x, 1, true,
+                                          false, (gs, 1))) isa Vector{Int}
 end
 
 @testset "grouped slice" begin
@@ -1189,6 +1191,8 @@ end
     @test slice_tail(gs; n = 1).x == [2, 4]
     @test slice_tail(gs; n = 10).x == [1, 2, 5, 3, 4]
     @test slice_tail(gs; n = 0).x == Int[]
+    @test slice_head(gs; n = typemax(Int)).x == [1, 2, 5, 3, 4]
+    @test slice_tail(gs; n = typemax(Int)).x == [1, 2, 5, 3, 4]
     r = slice_head(gs; n = 2)
     @test r isa GroupedTable && gf(r, :keys) == [:g]
     @test gf(gf(r, :index), :codes) == [1, 1, 2, 2]
@@ -1391,6 +1395,9 @@ end
         "slice_sample: n is larger than the number of rows. Got n = 99 with 2 rows in " *
         "group g = \"a\". Use a smaller n, or replace = true to sample with replacement."
     @test msg(() -> slice_sample(gs; n = 3, rng = StableRNG(1), replace = true)) === nothing
+    r = StableRNG(1)
+    @test msg(() -> slice_sample(gs; n = 3, rng = r)) !== nothing
+    @test Base.rand(r) == Base.rand(StableRNG(1))               # the error drew nothing
     @test msg(() -> slice_head(gs; n = -1)) == msg(() -> slice_head(ts; n = -1))
     @test msg(() -> slice_head(gs; n = -1)) !== nothing
     @test msg(() -> slice_tail(gs; n = 1.5)) == msg(() -> slice_tail(ts; n = 1.5))
@@ -1427,10 +1434,11 @@ function ref_slice(ks, v, srt, n, verb, ties)
             append!(out, rows[max(end - n + 1, 1):end])
         else
             d = verb === :max
-            o = sort(rows; by = i -> (d ? -v[i] : v[i], i))
+            pres = [i for i in rows if !ismissing(v[i])]
+            o = sort(pres; by = i -> (v[i], d ? -i : i), rev = d)
             c = min(n, length(o))
             if ties && c > 0
-                while c < length(o) && v[o[c + 1]] == v[o[c]]
+                while c < length(o) && isequal(v[o[c + 1]], v[o[c]])
                     c += 1
                 end
             end
@@ -1447,10 +1455,26 @@ end
         dm = Table(; k1 = um(Int)[Base.rand(rng) < 0.1 ? missing : Base.rand(rng, 1:6)
                                   for _ in 1:m],
                      k2 = [Base.rand(rng, ("a", "b", "c")) for _ in 1:m],
-                     v = [Base.rand(rng, 1:8) for _ in 1:m], w = collect(1:m))
+                     v = [Base.rand(rng, 1:8) for _ in 1:m], w = collect(1:m),
+                     f = um(Float64)[Base.rand(rng, (NaN, missing, 1.0, 2.5, 2.5, -1.0))
+                                     for _ in 1:m],
+                     b = [Base.rand(rng, Bool) for _ in 1:m],
+                     s = [Base.rand(rng, ("p", "q", "r", "s")) for _ in 1:m])
         for kk in ((:k1,), (:k2,), (:k1, :k2))
             gt = group_by(dm, kk...; sort = srt)
             ks = [Tuple(getproperty(dm, k)[i] for k in kk) for i in 1:m]
+            # every group keeps one value that is not missing
+            fcol = copy(dm.f)
+            for i in ref_slice(ks, dm.v, srt, 1, :head, true)
+                ismissing(fcol[i]) && (fcol[i] = 1.0)
+            end
+            dm2 = mutate(dm; f = fcol)
+            gt = group_by(dm2, kk...; sort = srt)
+            sizes, present = Dict{Any,Int}(), Dict{Any,Int}()
+            for (i, k) in enumerate(ks)
+                sizes[k] = get(sizes, k, 0) + 1
+                present[k] = get(present, k, 0) + !ismissing(fcol[i])
+            end
             for n in (1, 3, 100)
                 for (f, verb) in ((slice_head, :head), (slice_tail, :tail))
                     r = f(gt; n)
@@ -1458,19 +1482,25 @@ end
                     @test r.w == dm.w[rows] && r isa GroupedTable
                     @test resindex(r) == freshindex(r, srt)
                 end
-                for ties in (true, false),
+                for c in (:v, :f, :b, :s), ties in (true, false),
                     (f, verb) in ((slice_min, :min), (slice_max, :max))
-                    r = f(gt, :v; n, with_ties = ties)
-                    rows = ref_slice(ks, dm.v, srt, n, verb, ties)
+                    toofew = c === :f &&
+                             any(k -> n > present[k] && present[k] < sizes[k], keys(sizes))
+                    if toofew
+                        @test_throws ArgumentError f(gt, c; n, with_ties = ties)
+                        continue
+                    end
+                    r = f(gt, c; n, with_ties = ties)
+                    rows = ref_slice(ks, getproperty(dm2, c), srt, n, verb, ties)
                     @test r.w == dm.w[rows] && r isa GroupedTable
                     @test resindex(r) == freshindex(r, srt)
                 end
             end
+            k = min(3, minimum(values(sizes)))
+            r = slice(gt, 1:k)
+            rows = ref_slice(ks, dm.v, srt, k, :head, true)
+            @test r.w == dm.w[rows] && resindex(r) == freshindex(r, srt)
             # sampling: sizes, membership, no repeats
-            sizes = Dict{Any,Int}()
-            for k in ks
-                sizes[k] = get(sizes, k, 0) + 1
-            end
             n = minimum(values(sizes))
             s = slice_sample(gt; n, rng = StableRNG(rep))
             @test nrow(s) == n * length(sizes) && length(unique(s.w)) == nrow(s)
@@ -1507,6 +1537,14 @@ end
     @test gf(gf(arrange(g2, :x), :index), :codes) == [2, 2, 1, 1, 1]
     @test gf(gf(arrange(g2, :x; by_group = true), :index), :codes) == [1, 1, 1, 2, 2]
     @test arrange(gs, :x; by_group = false).x == arrange(gs, :x).x
+    @test msg(() -> arrange(gs; by_group = true)) == msg(() -> arrange(ts))
+    @test msg(() -> arrange(gs; by_group = true)) !== nothing
+    r = TableOps._arrange(gs, Tuple{Symbol,Bool}[], true)             # no keys: by group
+    @test r isa GroupedTable && r.x == [1, 2, 5, 3, 4] && r.g == ["a", "a", "b", "b", "b"]
+    @test gf(gf(r, :index), :codes) == [1, 1, 2, 2, 2] && resindex(r) == freshindex(r, true)
+    @test TableOps._arrange(gs, Tuple{Symbol,Bool}[], false).x == ts.x
+    r = TableOps._arrange(group_by(ts, :g; sort = false), Tuple{Symbol,Bool}[], true)
+    @test r.x == [5, 3, 4, 1, 2]                                      # b first
     @test arrange(gs, :x; by_group = false) isa GroupedTable
     # ties stay in input order (stable)
     tt = Table(; g = ["b", "a", "b", "a", "b"], x = [1, 1, 1, 1, 1], w = 1:5)

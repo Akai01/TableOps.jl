@@ -62,4 +62,6 @@ slice_sample
 GroupedTable
 group_by
 ungroup
+summarize
+grouped_reduce
 ```

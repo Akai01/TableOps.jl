@@ -424,11 +424,11 @@ function _fillparts(::Type{T}, parts::Vector{Vector},
     out
 end
 
-function _unify(verb::Symbol, name::Symbol, parts::Vector{Vector},
-                gt::GroupedTable)::Vector
+# types[g] is the element type of group g's result.
+function _unifytype(verb::Symbol, name::Symbol, types::Vector{Type},
+                    gt::Union{GroupedTable,Nothing})::Type
     S, at, miss = Union{}, 0, false
-    for (g, p) in enumerate(parts)
-        T = eltype(p)
+    for (g, T) in enumerate(types)
         miss |= Missing <: T
         U = nonmissingtype(T)
         U === Union{} && continue
@@ -441,7 +441,12 @@ function _unify(verb::Symbol, name::Symbol, parts::Vector{Vector},
                 "Give the column one element type, for example by converting the values.")
         end
     end
-    T = S === Union{} ? Missing : miss ? Union{Missing,S} : S
+    S === Union{} ? Missing : miss ? Union{Missing,S} : S
+end
+
+function _unify(verb::Symbol, name::Symbol, parts::Vector{Vector},
+                gt::GroupedTable)::Vector
+    T = _unifytype(verb, name, Type[eltype(p) for p in parts], gt)
     _fillparts(T, parts, getfield(getfield(gt, :index), :starts))
 end
 
@@ -572,7 +577,7 @@ function _slice_minmax(verb::Symbol, gt::GroupedTable, col::Symbol, n::Int, ties
         verb, view(sv, a:b), col, n, ties, desc, (gt, g))))
 end
 
-function _toofew(gt::GroupedTable, g::Int, n::Int, N::Int, shown)
+function _toofew(gt::GroupedTable, g::Int, N::Int, shown)
     _argerror(:slice_sample, "n is larger than the number of rows",
         Text("n = $shown with $N rows in group $(_grplabel((gt, g)))"),
         "Use a smaller n, or replace = true to sample with replacement.")
@@ -587,7 +592,7 @@ function _slice_sample(gt::GroupedTable, n::Int, rng, replace::Bool,
     if !replace
         for g in 1:gi.ngroups
             N = gi.starts[g + 1] - gi.starts[g]
-            n > N && _toofew(gt, g, n, N, shown)
+            n > N && _toofew(gt, g, N, shown)
         end
     end
     _slicegroups(gt, _pickrows(gt, (g, a, b) -> _sample_rows(rng, b - a + 1, n, replace)))
