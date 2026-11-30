@@ -210,8 +210,9 @@ result never shares columns with the input.
 # Grouped tables
 
 On a [`GroupedTable`](@ref) the whole table is sorted and the groups are ignored, and
-the result stays grouped. With `by_group = true` the rows are ordered by group first,
-in group order, and by the keys within each group (stable, as above).
+the result stays grouped: the groups and their order are kept. With `by_group = true`
+the rows are ordered by group first, in group order, and by the keys within each group
+(stable, as above).
 
 # Examples
 ```jldoctest
@@ -466,8 +467,8 @@ rows. The result never shares columns with the input.
 # Grouped tables
 
 On a [`GroupedTable`](@ref) the first `n` rows of each group are kept, so a group with
-fewer rows keeps all of them. The rows come group by group, in group order, and the
-result is grouped.
+fewer rows keeps all of them. The rows come group by group, in group order, each group
+in its original order, and the result is grouped.
 
 # Examples
 ```jldoctest

@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `group_by`, `ungroup` and `GroupedTable`: the group index is computed once;
   groups are sorted by key (`sort = false` keeps first appearance), `missing` is
   one group, sorted last; printing shows the number of groups and the keys.
+- `==`, `isequal`, `hash` and `copy` for a grouped table: equal keys, equal groups in
+  the same order and equal parents (`==` can return `missing`, as for `Table`); `copy`
+  is independent of the source. `gt.col = v` is an error with the fix. The header of a
+  printed grouped table is cut to the display width and the table below it is one line
+  shorter. `n_distinct` and the group encoders accept a column that does not use
+  1-based indexing, by position.
 - `mutate` on a grouped table: each specification runs per group (`:x => cumsum`,
   `name = t -> …`); a result of length 1 is repeated for the group; results of
   different groups must have the same element type, except that fixed-size numbers
@@ -29,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   disappear, and `distinct` adds the group columns to its picks, keys first.
 - `slice`, `slice_head`, `slice_tail`, `slice_min`, `slice_max`, `slice_sample` and
   `arrange` on a grouped table: the slice verbs run per group and return the rows
-  group by group; `arrange(...; by_group = true)` orders by group first.
+  group by group; `arrange(…; by_group = true)` orders by group first.
 - `summarize` (alias `summarise`): one value per group, group columns first; a table
   that is not grouped is one group, also with no rows; `grouped_reduce` is the
   extension point for fast reductions.

@@ -1839,3 +1839,136 @@ end
         end
     end
 end
+
+@testset "GroupedTable equality, hash and copy" begin
+    mk(; kw...) = group_by(Table(; g = ["b", "a", "b"], x = [1, 2, 3]), :g; kw...)
+    a, b = mk(), mk()
+    @test a !== b && (a == b) === true && isequal(a, b) && hash(a) == hash(b)
+    @test hash(a, UInt(7)) == hash(b, UInt(7)) && hash(a) != hash(a, UInt(1))
+    @test a == a && isequal(a, a)
+    # different keys, parent or key order
+    tt = Table(; g = ["b", "a", "b"], x = [1, 2, 3])
+    @test (group_by(tt, :g) == group_by(tt, :x)) === false
+    @test !isequal(group_by(tt, :g), group_by(tt, :x))
+    @test hash(group_by(tt, :g)) != hash(group_by(tt, :x))
+    @test (group_by(tt, :g, :x) == group_by(tt, :x, :g)) === false
+    @test !isequal(group_by(tt, :g, :x), group_by(tt, :x, :g))
+    other = group_by(Table(; g = ["b", "a", "b"], x = [1, 2, 4]), :g)
+    @test (a == other) === false && !isequal(a, other) && hash(a) != hash(other)
+    renamed = group_by(Table(; h = ["b", "a", "b"], x = [1, 2, 3]), :h)
+    @test (a == renamed) === false && !isequal(a, renamed)
+    # a different group order is a different grouped table
+    @test (mk(; sort = true) == mk(; sort = false)) === false
+    @test !isequal(mk(; sort = true), mk(; sort = false))
+    @test mk(; sort = false) == mk(; sort = false)
+    @test hash(mk(; sort = true)) != hash(mk(; sort = false))
+    # the same order from either route is equal
+    srt = Table(; g = ["a", "a", "b"], x = [1, 2, 3])
+    @test group_by(srt, :g; sort = true) == group_by(srt, :g; sort = false)
+    @test hash(group_by(srt, :g; sort = true)) == hash(group_by(srt, :g; sort = false))
+    # missing follows Table: == is three-valued, isequal is not
+    mm() = group_by(Table(; g = [1, 1], x = um(Int)[1, missing]), :g)
+    @test ismissing(mm() == mm()) && isequal(mm(), mm()) && hash(mm()) == hash(mm())
+    mdiff = group_by(Table(; g = [1, 1], x = um(Int)[2, missing]), :g)
+    @test (mm() == mdiff) === false && !isequal(mm(), mdiff)
+    nn() = group_by(Table(; g = [1, 1], x = [NaN, 1.0]), :g)
+    @test (nn() == nn()) === false && isequal(nn(), nn()) && hash(nn()) == hash(nn())
+    ek0() = group_by(Table(; g = Int[], x = Int[]), :g)
+    @test ek0() == ek0() && isequal(ek0(), ek0()) && hash(ek0()) == hash(ek0())
+    # a grouped table never equals a plain table
+    @test (a == ungroup(a)) === false && (ungroup(a) == a) === false
+    @test !isequal(a, ungroup(a)) && !isequal(ungroup(a), a)
+    # copy is independent of the source
+    c = copy(a)
+    @test c isa GroupedTable && c !== a && (c == a) === true && isequal(c, a)
+    @test gf(c, :parent) !== gf(a, :parent) && gf(c, :keys) !== gf(a, :keys)
+    ia, ic = gf(a, :index), gf(c, :index)
+    @test ic !== ia && ic.codes !== ia.codes && ic.perm !== ia.perm
+    @test ic.starts !== ia.starts && ic.ngroups == ia.ngroups
+    @test gf(c, :parent).x !== gf(a, :parent).x
+    c.x[1] = 99
+    @test a.x == [1, 2, 3] && c.x == [99, 2, 3]
+    ic.codes[1] = 7; ic.perm[1] = 7; ic.starts[1] = 7; push!(gf(c, :keys), :x)
+    @test ia.codes == [2, 1, 2] && ia.perm == [2, 1, 3] && ia.starts == [1, 2, 4]
+    @test gf(a, :keys) == [:g]
+    @test TableOps._header(copy(mk())) == "GroupedTable: 2 groups by g"
+    @test @inferred(copy(mk())) isa GroupedTable{Table}
+end
+
+@testset "setproperty! on a GroupedTable" begin
+    gt = group_by(Table(; g = ["b", "a"], x = [1, 2]), :g)
+    @test_throws ArgumentError gt.x = [3, 4]
+    @test msg(() -> (gt.x = [3, 4])) ==
+        "setproperty!: a GroupedTable cannot be changed in place. Got :x. " *
+        "Use mutate to get a new grouped table with the changed column; " *
+        "to change a group column, call ungroup first."
+    @test startswith(msg(() -> (gt.zz = 1)), "setproperty!: a GroupedTable cannot be")
+    @test gt.x == [1, 2]
+end
+
+@testset "GroupedTable display fits the screen" begin
+    plain(x; size = (24, 80)) = (b = IOBuffer();
+        show(IOContext(b, :displaysize => size, :limit => true), MIME"text/plain"(), x);
+        String(take!(b)))
+    big = Table(; g = repeat(["a", "b"], 15), x = collect(1:30))
+    gb = group_by(big, :g)
+    h = "GroupedTable: 2 groups by g"
+    @test plain(gb; size = (10, 40)) == h * "\n" * plain(big; size = (9, 40))
+    @test plain(gb; size = (24, 80)) == h * "\n" * plain(big; size = (23, 80))
+    @test count(==('\n'), plain(gb; size = (10, 40))) + 1 <= 10
+    @test plain(gb; size = (10, 40)) ==
+        "GroupedTable: 2 groups by g\n30×2 Table\n" *
+        " g           x\n String  Int64\n ─────────────\n" *
+        " a           1\n ⋮           ⋮\n b          30"
+    # the line is cut to the display width, never more
+    ks = [Symbol("key_number_", i) for i in 1:8]
+    wide = Table(; (k => [1, 1] for k in ks)...)
+    gw = group_by(wide, ks...)
+    full = "GroupedTable: 1 group by " * join(ks, ", ")
+    @test sprint(show, gw) == full
+    line = first(split(plain(gw; size = (10, 40)), '\n'))
+    @test line == "GroupedTable: 1 group by key_number_1, …" && textwidth(line) == 40
+    @test first(split(plain(gw; size = (10, 200)), '\n')) == full
+    ln = Symbol("a_very_long_key_name_that_is_cut_to_twenty")
+    gl = group_by(Table(; (ln => [1, 1],)...), ln)
+    @test first(split(plain(gl; size = (10, 30)), '\n')) ==
+        "GroupedTable: 1 group by a_ve…"
+    # written elsewhere, nothing is cut
+    b = IOBuffer(); show(IOContext(b, :displaysize => (10, 40)), MIME"text/plain"(), gw)
+    @test first(split(String(take!(b)), '\n')) == full
+    # glimpse is cut the same way
+    b = IOBuffer(); glimpse(IOContext(b, :displaysize => (10, 40)), gw)
+    @test first(split(String(take!(b)), '\n')) ==
+        "GroupedTable: 1 group by key_number_1, …"
+    b = IOBuffer(); glimpse(IOContext(b, :displaysize => (10, 200)), gw)
+    @test first(split(String(take!(b)), '\n')) == full
+end
+
+@testset "columns with offset axes in the key encoders" begin
+    ov = view([5, 6, 6, 7, 8], Base.IdentityUnitRange(2:4))       # 6, 6, 7 at 2:4
+    @test axes(ov, 1) == 2:4
+    @test n_distinct(ov) == 2
+    @test n_distinct(Base.IdentityUnitRange(0:2)) == 3
+    @test n_distinct(ov, ["a", "b", "b"]) == 3
+    @test n_distinct(["a", "b", "b"], ov) == 3
+    @test ek(ov; sort = true) == ([1, 1, 2], 2, [1, 3])
+    @test ek(ov; sort = false) == ([1, 1, 2], 2, [1, 3])
+    sv = view(["y", "x", "x", "z"], Base.IdentityUnitRange(2:4))   # x, x, z
+    @test ek(sv; sort = true) == ([1, 1, 2], 2, [1, 3])
+    @test ek(sv, ov; sort = true) == ([1, 1, 2], 2, [1, 3])
+    wv = view([10^12, 1, 10^12, 3], Base.IdentityUnitRange(2:4))   # 1, 1e12, 3
+    @test ek(wv; sort = true) == ([1, 3, 2], 3, [1, 3, 2])
+    mv = view(um(Int)[1, missing, missing, 2], Base.IdentityUnitRange(2:4))
+    @test ek(mv; sort = true) == ([2, 2, 1], 2, [3, 1])
+    @test n_distinct(mv) == 2
+    keep = [5, 6, 6, 7, 8]
+    @test n_distinct(view(keep, Base.IdentityUnitRange(2:4))) == 2
+    @test keep == [5, 6, 6, 7, 8]
+    @test_throws ArgumentError group_by(Table(; a = Base.IdentityUnitRange(0:2)), :a)
+end
+
+@testset "_tablefits threshold" begin
+    @test TableOps._tablefits(1024, 0) && !TableOps._tablefits(1025, 0)
+    @test TableOps._tablefits(2 * 10 + 1024, 10) && !TableOps._tablefits(2 * 10 + 1025, 10)
+    @test TableOps._tablefits(Int128(1024), 0) && !TableOps._tablefits(typemax(Int128), 5)
+end

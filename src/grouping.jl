@@ -45,6 +45,9 @@ function _codes_dict(col::AbstractVector{T}) where {T}
     codes, length(d)
 end
 
+# A table of span slots is worth it below about 2n slots.
+_tablefits(span::Integer, n::Int) = span <= 2n + 1024
+
 # Small integer ranges index a table; missing is last.
 function _codes_table(col::AbstractVector, lo::Integer, hi::Integer)
     span = Int(Int128(hi) - Int128(lo) + 1)
@@ -80,7 +83,7 @@ function _codes(col::AbstractVector{T})::Tuple{Vector{Int},Int} where {T}
     (S === Union{} || !(S <: _TableInt)) && return _codes_dict(col)
     lo, hi = _extent(col)
     lo > hi && return _codes_dict(col)
-    hi - lo + 1 <= 2 * length(col) + 1024 ? _codes_table(col, lo, hi) : _codes_dict(col)
+    _tablefits(hi - lo + 1, length(col)) ? _codes_table(col, lo, hi) : _codes_dict(col)
 end
 
 # Re-number raw codes in 1:span by first appearance.
@@ -88,7 +91,7 @@ function _dense(raw::Vector{Int}, span::Int)
     n = length(raw)
     out = Vector{Int}(undef, n)
     k = 0
-    if span <= 2n + 1024
+    if _tablefits(span, n)
         slot = zeros(Int, span)
         for i in 1:n
             c = slot[raw[i]]
@@ -140,9 +143,12 @@ Internal. Encodes the rows of the key columns `cols` (at least one, equal length
 group numbers: returns `(codes, ngroups, firsts)`, the group of each row, the number of
 groups and the first row of each group. Groups are numbered by first appearance, or
 with `sort = true` in the order of `arrange` (every column must then have an order).
-`-0.0` and `0.0` are one key, `missing` and `NaN` one key each.
+`-0.0` and `0.0` are one key, `missing` and `NaN` one key each. A column that does not
+use 1-based indexing is encoded by position, as if it were collected.
 """
 function encode_keys(cols::Vector{AbstractVector}; sort::Bool)
+    any(Base.has_offset_axes, cols) && (cols = AbstractVector[
+        Base.has_offset_axes(c) ? collect(c) : c for c in cols])
     codes, k = _codes(cols[1])
     for j in 2:length(cols)
         c, kc = _codes(cols[j])
@@ -176,15 +182,21 @@ appearance. Verbs treat a grouped table like this:
 | `pull` | the column of the parent |
 | `mutate` | grouped; per group; a group column is protected; numbers combine |
 | `distinct` | grouped; per group; adds the group columns to the picks, keys first |
-| `where`, `slice*` | grouped; run per group |
-| `arrange` | grouped; `by_group = true` sorts by group first |
+| `where` | grouped; run per group; the rows keep the order of the parent |
+| `slice*` | grouped; run per group; the rows come group by group |
+| `arrange` | grouped; groups and their order kept; `by_group = true` sorts by group first |
 | `summarize`, `tally` | a plain `Table` with one row per group |
 | `group_by` | grouped; replaces the grouping |
 | `ungroup`, `as_table` | the parent table |
 
-`gt.col` returns a column of the parent, whatever the column is called. Columns
+`gt.col` returns a column of the parent, whatever the column is called; a grouped
+table cannot be changed in place, and `gt.col = v` throws. Columns
 are shared with the parent, so changing a key column in place afterwards makes the
-grouping stale; `copy` the table before grouping if that can happen.
+grouping stale; `copy` the table before grouping if that can happen. `copy(gt)` copies
+the parent's columns, the keys and the index, so it is independent of `gt`. `isequal`
+and `hash` compare the keys, the group of every row (so the order of the groups) and
+the parent; `==` also follows the parent's `==` and can return `missing`. A grouped
+table is never equal to a plain `Table`.
 
 # Examples
 ```jldoctest
@@ -347,8 +359,35 @@ ncol(gt::GroupedTable)::Int = ncol(getfield(gt, :parent))
 Base.names(gt::GroupedTable) = names(getfield(gt, :parent))
 Base.getproperty(gt::GroupedTable, name::Symbol) =
     _column(getfield(gt, :parent), name, :getproperty)
+Base.setproperty!(gt::GroupedTable, name::Symbol, v) = _argerror(:setproperty!,
+    "a GroupedTable cannot be changed in place", name,
+    "Use mutate to get a new grouped table with the changed column; " *
+    "to change a group column, call ungroup first.")
 Base.propertynames(gt::GroupedTable, private::Bool = false) =
     propertynames(getfield(gt, :parent))
+
+function Base.copy(gt::GroupedTable)
+    ix = getfield(gt, :index)
+    GroupedTable(copy(getfield(gt, :parent)), copy(getfield(gt, :keys)),
+        GroupIndex(copy(ix.codes), copy(ix.perm), copy(ix.starts), ix.ngroups))
+end
+
+# Equal keys and codes: same groups in the same order.
+function _samegroups(a::GroupedTable, b::GroupedTable)::Bool
+    ia, ib = getfield(a, :index), getfield(b, :index)
+    getfield(a, :keys) == getfield(b, :keys) && ia.ngroups == ib.ngroups &&
+        ia.codes == ib.codes
+end
+
+Base.isequal(a::GroupedTable, b::GroupedTable) =
+    _samegroups(a, b) && isequal(getfield(a, :parent), getfield(b, :parent))
+
+Base.:(==)(a::GroupedTable, b::GroupedTable) =
+    _samegroups(a, b) ? getfield(a, :parent) == getfield(b, :parent) : false
+
+Base.hash(gt::GroupedTable, h::UInt) = hash(getfield(gt, :parent),
+    hash(getfield(getfield(gt, :index), :codes),
+        hash(getfield(gt, :keys), hash(:GroupedTable, h))))
 
 Tables.istable(::Type{<:GroupedTable}) = true
 Tables.columnaccess(::Type{<:GroupedTable}) = true
@@ -377,12 +416,13 @@ end
 Base.show(io::IO, gt::GroupedTable) = print(io, _header(gt))
 
 function Base.show(io::IO, m::MIME"text/plain", gt::GroupedTable)
-    println(io, _header(gt))
-    show(io, m, getfield(gt, :parent))
+    height, width = displaysize(io)
+    println(io, get(io, :limit, false)::Bool ? _cutto(_header(gt), width) : _header(gt))
+    show(IOContext(io, :displaysize => (height - 1, width)), m, getfield(gt, :parent))
 end
 
 function glimpse(io::IO, gt::GroupedTable)
-    println(io, _header(gt))
+    println(io, _cutto(_header(gt), displaysize(io)[2]))
     glimpse(io, getfield(gt, :parent))
 end
 

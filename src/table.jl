@@ -233,8 +233,8 @@ ncol(t::Table) = length(getfield(t, :names))
 """
     as_table(x)
 
-Convert `x` to a `Table`: a `Table` is returned as is, and any other
-Tables.jl table is wrapped as in `Table(x)`.
+Convert `x` to a `Table`: a `Table` is returned as is, a [`GroupedTable`](@ref)
+returns its parent table, and any other Tables.jl table is wrapped as in `Table(x)`.
 
 # Examples
 ```jldoctest
