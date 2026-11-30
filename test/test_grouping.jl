@@ -1871,6 +1871,10 @@ end
     @test ismissing(mm() == mm()) && isequal(mm(), mm()) && hash(mm()) == hash(mm())
     mdiff = group_by(Table(; g = [1, 1], x = um(Int)[2, missing]), :g)
     @test (mm() == mdiff) === false && !isequal(mm(), mdiff)
+    # different groups give false, never missing
+    tm = Table(; x = [1, missing, 3], g = ["b", "a", "b"])
+    @test ismissing(tm == tm)
+    @test (group_by(tm, :g; sort = true) == group_by(tm, :g; sort = false)) === false
     nn() = group_by(Table(; g = [1, 1], x = [NaN, 1.0]), :g)
     @test (nn() == nn()) === false && isequal(nn(), nn()) && hash(nn()) == hash(nn())
     ek0() = group_by(Table(; g = Int[], x = Int[]), :g)
@@ -1893,6 +1897,43 @@ end
     @test gf(a, :keys) == [:g]
     @test TableOps._header(copy(mk())) == "GroupedTable: 2 groups by g"
     @test @inferred(copy(mk())) isa GroupedTable{Table}
+end
+
+# A new verb must add its grouped method and a line here.
+@testset "every verb accepts a GroupedTable" begin
+    gt = group_by(Table(; g = ["b", "a", "b"], x = [1, 2, 3]), :g)
+    rng = StableRNG(1)
+    calls = [
+        :select => (() -> select(gt, :g, :x), GroupedTable),
+        :rename => (() -> rename(gt; y = :x), GroupedTable),
+        :relocate => (() -> relocate(gt, :x), GroupedTable),
+        :pull => (() -> pull(gt, :x), Vector{Int}),
+        :mutate => (() -> mutate(gt; y = :x => cumsum), GroupedTable),
+        :where => (() -> where(gt, :x => each(>(1))), GroupedTable),
+        :arrange => (() -> arrange(gt, :x), GroupedTable),
+        :distinct => (() -> distinct(gt), GroupedTable),
+        :slice => (() -> slice(gt, 1), GroupedTable),
+        :slice_head => (() -> slice_head(gt; n = 1), GroupedTable),
+        :slice_tail => (() -> slice_tail(gt; n = 1), GroupedTable),
+        :slice_min => (() -> slice_min(gt, :x), GroupedTable),
+        :slice_max => (() -> slice_max(gt, :x), GroupedTable),
+        :slice_sample => (() -> slice_sample(gt; n = 1, rng), GroupedTable),
+        :group_by => (() -> group_by(gt, :x), GroupedTable),
+        :ungroup => (() -> ungroup(gt), Table),
+        :summarize => (() -> summarize(gt; n = :x => length), Table),
+        :summarise => (() -> summarise(gt; n = :x => length), Table),
+        :tally => (() -> tally(gt), Table),
+        :as_table => (() -> as_table(gt), Table),
+        :nrow => (() -> nrow(gt), Int),
+        :ncol => (() -> ncol(gt), Int),
+        :names => (() -> names(gt), Vector{Symbol}),
+        :glimpse => (() -> glimpse(devnull, gt), Nothing),
+        :copy => (() -> copy(gt), GroupedTable)]
+    for (verb, (f, T)) in calls
+        r = try f() catch e; e end
+        @test !(r isa MethodError) && r isa T
+    end
+    @test length(calls) == 25
 end
 
 @testset "setproperty! on a GroupedTable" begin

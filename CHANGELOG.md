@@ -16,8 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the same order and equal parents (`==` can return `missing`, as for `Table`); `copy`
   is independent of the source. `gt.col = v` is an error with the fix. The header of a
   printed grouped table is cut to the display width and the table below it is one line
-  shorter. `n_distinct` and the group encoders accept a column that does not use
-  1-based indexing, by position.
+  shorter. `n_distinct` accepts a column that does not use 1-based indexing, by position.
 - `mutate` on a grouped table: each specification runs per group (`:x => cumsum`,
   `name = t -> …`); a result of length 1 is repeated for the group; results of
   different groups must have the same element type, except that fixed-size numbers

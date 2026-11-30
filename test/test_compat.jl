@@ -135,4 +135,64 @@ import Tables, CSV, Arrow, DataFrames
             @test col isa Vector                  # no Arrow buffer is kept
         end
     end
+
+    @testset "grouping on foreign tables" begin
+        plain(x) = all(c -> c isa Vector, getfield(x, :columns))
+        df = DataFrames.DataFrame(g = ["b", "a", "b", "a"], x = [1, 2, 3, 4])
+        keep = deepcopy(df)
+        gd = group_by(df, :g)
+        @test gd isa GroupedTable
+        r = summarize(gd; n = :x => length, s = :x => sum)
+        @test r isa Table && plain(r)
+        @test isequal(DataFrames.DataFrame(r),
+            DataFrames.DataFrame(g = ["a", "b"], n = [2, 2], s = [6, 4]))
+        r = mutate(gd; c = :x => cumsum)
+        @test r isa GroupedTable && plain(ungroup(r))
+        @test isequal(DataFrames.DataFrame(ungroup(r)),
+            DataFrames.DataFrame(g = ["b", "a", "b", "a"], x = [1, 2, 3, 4],
+                c = [1, 2, 4, 6]))
+        r = where(gd, :x => each(>(1)))
+        @test r isa GroupedTable && plain(ungroup(r))
+        @test isequal(DataFrames.DataFrame(ungroup(r)),
+            DataFrames.DataFrame(g = ["a", "b", "a"], x = [2, 3, 4]))
+        r = slice_head(gd; n = 1)
+        @test r isa GroupedTable && plain(ungroup(r))
+        @test isequal(DataFrames.DataFrame(ungroup(r)),
+            DataFrames.DataFrame(g = ["a", "b"], x = [2, 1]))
+        r = distinct(gd, :g)
+        @test r isa GroupedTable && plain(ungroup(r))
+        @test isequal(DataFrames.DataFrame(ungroup(r)),
+            DataFrames.DataFrame(g = ["b", "a"]))
+        r = tally(gd)
+        @test r isa Table && plain(r)
+        @test isequal(DataFrames.DataFrame(r),
+            DataFrames.DataFrame(g = ["a", "b"], n = [2, 2]))
+        @test isequal(DataFrames.DataFrame(gd), df)
+        @test Tables.columntable(gd) == (g = ["b", "a", "b", "a"], x = [1, 2, 3, 4])
+        @test isequal(df, keep)                          # input unchanged
+
+        cf = CSV.File(IOBuffer("g,x\nb,1\na,2\nb,3\n"))
+        r = summarize(group_by(cf, :g); n = :x => length, s = :x => sum)
+        @test r isa Table && plain(r)
+        @test names(r) == [:g, :n, :s] && r.g == ["a", "b"]
+        @test r.n == [1, 2] && r.s == [2, 4]
+        r = where(group_by(cf, :g), :x => each(>(1)))
+        @test r isa GroupedTable && plain(ungroup(r))
+        @test ungroup(r).g == ["a", "b"] && ungroup(r).x == [2, 3]
+
+        src = Table(; g = Union{Missing,Int}[1, missing, 1, 2],
+            x = [1.5, missing, 3.0, 4.0])
+        io = IOBuffer(); Arrow.write(io, src); seekstart(io)
+        at = Arrow.Table(io)
+        r = summarize(group_by(at, :g); n = :x => length, s = :x => sum)
+        @test r isa Table && plain(r)
+        @test isequal(r.g, [1, 2, missing]) && r.n == [2, 1, 1]
+        @test isequal(r.s, [4.5, 4.0, missing])
+        @test eltype(r.g) == Union{Missing,Int}
+        r = slice_head(group_by(at, :g); n = 1)       # group by group
+        @test r isa GroupedTable && plain(ungroup(r))
+        @test isequal(ungroup(r).g, [1, 2, missing])
+        @test isequal(ungroup(r).x, [1.5, 4.0, missing])
+        @test isequal(Table(at), src)                    # input unchanged
+    end
 end
