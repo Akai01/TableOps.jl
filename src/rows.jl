@@ -665,7 +665,7 @@ _slice_minmax(verb::Symbol, t::Table, col::Symbol, n::Int, ties::Bool, desc::Boo
     _take(t, _minmax_rows(verb, t, col, n, ties, desc))
 
 function _minmax_rows(verb::Symbol, t::Table, col::Symbol, n::Int, ties::Bool,
-                      desc::Bool)
+                      desc::Bool)::Vector{Int}
     v = _column(t, col, verb)
     _checksortable(verb, col, v)
     _minmax_rows(verb, v, col, n, ties, desc)
@@ -673,7 +673,7 @@ end
 
 # v may be a view of a group; grp is (gt, g) inside a group.
 function _minmax_rows(verb::Symbol, v::AbstractVector, col::Symbol, n::Int, ties::Bool,
-                      desc::Bool, grp = nothing)
+                      desc::Bool, grp = nothing)::Vector{Int}
     N = length(v)
     m = count(!ismissing, v)
     n > m && m < N && (grp === nothing ?

@@ -255,3 +255,14 @@ end
     @test r.m == [1.5, 1.5, 6.0]
     @test summarize(t; m = :x => mean).m == [3.0]
 end
+
+# With Statistics loaded the row indices must stay typed.
+@testset "statistics: _minmax_rows return type is inferred" begin
+    m = Table(; x = Union{Missing,Int}[3, 1, 2, 1, missing], i = [1, 2, 3, 4, 5])
+    @test @inferred(TableOps._minmax_rows(:slice_min, m, :x, 2, true, false)) == [2, 4]
+    @test @inferred(TableOps._minmax_rows(:slice_max, m, :x, 3, false, true)) == [1, 3, 2]
+    @test @inferred(TableOps._minmax_rows(:slice_min, m, :x, 1, false, false)) == [2]
+    p = Table(; x = [2.0, 1.0, 1.0, 3.0])
+    @test @inferred(TableOps._minmax_rows(:slice_min, p, :x, 1, true, false)) == [2, 3]
+    @test @inferred(TableOps._minmax_rows(:slice_max, p, :x, 1, true, true)) == [4]
+end
