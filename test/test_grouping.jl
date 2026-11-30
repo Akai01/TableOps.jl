@@ -220,6 +220,15 @@ c = Table(; c = [1 + 2im, 3 + 4im, 1 + 2im])
     z = Table(; k = [0.0, -0.0, NaN, NaN, 1.0])
     @test gf(gf(group_by(z, :k), :index), :ngroups) == 3
     @test gf(gf(group_by(z, :k), :index), :codes) == [1, 1, 3, 3, 2]
+    # NaN payloads and signs are one key
+    nn = reinterpret(Float64, 0xfff8000000000000)
+    pn = reinterpret(Float64, 0x7ff8000000000001)
+    @test isequal(NaN, nn) && isequal(NaN, pn) && isequal(nn, pn)
+    for srt in (true, false)
+        gp = group_by(Table(; k = [NaN, nn, pn, 1.0, nn]), :k; sort = srt)
+        @test gf(gf(gp, :index), :ngroups) == 2
+        @test gf(gf(gp, :index), :codes) == (srt ? [2, 2, 2, 1, 2] : [1, 1, 1, 2, 1])
+    end
     # no rows, one row, all missing, names
     z0 = group_by(Table(; a = Int[], s = String[]), :a)
     @test gf(gf(z0, :index), :ngroups) == 0 && gf(gf(z0, :index), :starts) == [1]
@@ -320,17 +329,17 @@ end
     @test String(take!(io)) ==
         "GroupedTable: 2 groups by a\n3×1 Table\n a  Int64  1, 1, 2\n"
     check_grouped_input_unchanged(g -> (nrow(g); plain(g); g.v), gt)
-    @test TableOps._grouplabel(gt, 1) == "store = \"A\""
-    @test TableOps._grouplabel(group_by(t, :store, :flag), 3) ==
+    @test TableOps._grplabel((gt, 1)) == "store = \"A\""
+    @test TableOps._grplabel((group_by(t, :store, :flag), 3)) ==
         "store = \"B\", flag = true"
-    @test TableOps._grouplabel(group_by(u, Symbol("unit price")), 2) ==
+    @test TableOps._grplabel((group_by(u, Symbol("unit price")), 2)) ==
         "var\"unit price\" = 2.5"
-    @test @inferred(TableOps._grouplabel(gt, 1)) isa String
+    @test @inferred(TableOps._grplabel((gt, 1))) isa String
     mk = group_by(Table(; k = um(Int)[1, missing, 1]), :k)
-    @test TableOps._grouplabel(mk, 2) == "k = missing"
+    @test TableOps._grplabel((mk, 2)) == "k = missing"
     en = group_by(Table(; (Symbol("a\nb") => [1, 1],)...), Symbol("a\nb"))
     @test sprint(show, en) == "GroupedTable: 1 group by a\\nb"
-    @test TableOps._grouplabel(en, 1) == "var\"a\nb\" = 1"
+    @test TableOps._grplabel((en, 1)) == "var\"a\nb\" = 1"
     lk = Symbol("a_very_long_key_name_that_is_cut")
     @test sprint(show, group_by(Table(; (lk => [1, 1],)...), lk)) ==
         "GroupedTable: 1 group by a_very_long_key_nam…"
@@ -623,20 +632,22 @@ gx = group_by(tg, :g)
     w = @inferred TableOps._window(st, 3, 5)
     @test w isa Table && names(w) == [:g, :x] && w.x == [1, 3, 5] && w.x isa SubArray
     sp(; kw...) = TableOps._specs(:mutate, (), kw)
-    @test @inferred(TableOps._needed(sp(a = :x => sum), tg)) == [:x]
-    @test TableOps._needed(sp(c = 7), tg) == Symbol[]
-    @test TableOps._needed(sp(f = t -> 1), tg) == [:g, :x]
-    @test TableOps._needed(sp(a = [:x, :g] => (x, g) -> 1, b = :x, c = :x), tg) ==
-        [:x, :g]
-    @test TableOps._needed(sp(c = 7, f = t -> 1), tg) == [:g, :x]
-    @test TableOps._groupvec(:mutate, :z, [1, 2], 2, nothing) == [1, 2]
-    @test TableOps._groupvec(:mutate, :z, 5, 3, nothing) == [5, 5, 5]
-    @test TableOps._groupvec(:mutate, :z, [5], 3, (gx, 1)) == [5, 5, 5]
-    @test msg(() -> TableOps._groupvec(:mutate, :z, [5, 6], 3, (gx, 2))) ==
+    @test @inferred(TableOps._needed(sp(a = :x => sum)[1], tg)) == [:x]
+    @test TableOps._needed(sp(c = 7)[1], tg) == Symbol[]
+    @test TableOps._needed(sp(f = t -> 1)[1], tg) == [:g, :x]
+    @test TableOps._needed(sp(a = [:x, :g] => (x, g) -> 1)[1], tg) == [:x, :g]
+    @test TableOps._needed(sp(a = [:x, :x] => (x, y) -> 1)[1], tg) == [:x]
+    @test TableOps._finish(:mutate, :z, [1, 2], 2, false, nothing) == [1, 2]
+    @test TableOps._finish(:mutate, :z, 5, 3, false, nothing) == [5, 5, 5]
+    @test TableOps._finish(:mutate, :z, [5], 3, false, (gx, 1)) == [5, 5, 5]
+    @test msg(() -> TableOps._finish(:mutate, :z, [5, 6], 3, false, (gx, 2))) ==
         "mutate: a column has the wrong length. Got z has 2 rows, the group g = \"b\" " *
         "has 3. Return a single value (repeated for every row) or exactly 3 values."
-    @test TableOps._grplabel(nothing) == ""
     @test TableOps._grplabel((gx, 2)) == "g = \"b\""
+    ks = TableOps._keycols(gx, :mutate)
+    @test ks == [["a", "b"]] && ks isa Vector{AbstractVector}
+    @test TableOps._keycols(group_by(tg, :g, :x), :mutate) ==
+        [["a", "a", "b", "b", "b"], [2, 4, 1, 3, 5]]
     # errors
     @test msg(() -> mutate(gx; g = 1)) ==
         "mutate: a group column cannot be changed. Got :g. Changing it would move rows " *
@@ -657,7 +668,8 @@ gx = group_by(tg, :g)
         "has 2. Return a single value (repeated for every row) or exactly 2 values."
     @test msg(() -> mutate(gx; z = [1, 2, 3, 4, 5])) ==
         "mutate: a column has the wrong length. Got z has 5 rows, the group g = \"a\" " *
-        "has 2. Return a single value (repeated for every row) or exactly 2 values."
+        "has 2. Return a single value (repeated for every row) or exactly 2 values. " *
+        "A vector is used per group; call ungroup first to add one value per row."
     # a vector value is evaluated per group too
     ge = group_by(Table(; g = ["a", "b", "a", "b"], x = [1, 2, 3, 4]), :g)
     @test mutate(ge; z = [1, 2]).z == [1, 1, 2, 2]
@@ -707,7 +719,17 @@ gx = group_by(tg, :g)
     @test msg(() -> mutate(g2; z = :v => (x -> x[1:0]))) ==
         "mutate: a column has the wrong length. Got z has 0 rows, the group " *
         "store = \"A\", flag = false has 1. Return a single value (repeated for every " *
-        "row) or exactly 1 values."
+        "row) or exactly 1 value."
+    @test msg(() -> mutate(gx; z = :x => (x -> [1, 2, 3, 4, 5]))) ==
+        "mutate: a column has the wrong length. Got z has 5 rows, the group g = \"a\" " *
+        "has 2. Return a single value (repeated for every row) or exactly 2 values."
+    @test msg(() -> mutate(gx; z = [1, 2, 3, 4])) ==
+        "mutate: a column has the wrong length. Got z has 4 rows, the group g = \"a\" " *
+        "has 2. Return a single value (repeated for every row) or exactly 2 values."
+    @test msg(() -> mutate(gx; z = [1, 2])) ==
+        "mutate: a column has the wrong length. Got z has 2 rows, the group g = \"b\" " *
+        "has 3. Return a single value (repeated for every row) or exactly 3 values."
+    @test mutate(group_by(tg, :g), z = [1]).z == fill(1, 5)
     @test msg(() -> mutate(gx; z = :x => (x -> nothing))) ==
         "mutate: a function returned nothing for z. Got nothing. Return a value; " *
         "use missing for an absent one."
@@ -1012,16 +1034,16 @@ end
 
 @testset "mixes element types inside a group" begin
     gq = group_by(Table(; g = ["a", "b"], x = [1, 2]), :g)
-    @test TableOps._groupvec(:mutate, :z, Any[1, 2.0], 2, (gq, 2)) == [1.0, 2.0]
-    @test TableOps._groupvec(:mutate, :z, Any[1, 2.0], 2, nothing) isa Vector{Float64}
-    @test msg(() -> TableOps._groupvec(:mutate, :z, Any[1, "s"], 2, (gq, 2))) ==
+    @test TableOps._finish(:mutate, :z, Any[1, 2.0], 2, false, (gq, 2)) == [1.0, 2.0]
+    @test TableOps._finish(:mutate, :z, Any[1, 2.0], 2, false, nothing) isa Vector{Float64}
+    @test msg(() -> TableOps._finish(:mutate, :z, Any[1, "s"], 2, false, (gq, 2))) ==
         "mutate: a column mixes element types. Got z holds Int64 and String in group " *
         "g = \"b\". Give the column one element type, for example by converting the " *
         "values."
-    @test msg(() -> TableOps._groupvec(:mutate, :z, Any[1, "s"], 2, nothing)) ==
+    @test msg(() -> TableOps._finish(:mutate, :z, Any[1, "s"], 2, false, nothing)) ==
         "mutate: a column mixes element types. Got z holds Int64 and String. " *
         "Give the column one element type, for example by converting the values."
-    @test msg(() -> TableOps._groupvec(:mutate, :z, Any[2^53 + 1, 2.0], 2, (gq, 2))) ==
+    @test msg(() -> TableOps._finish(:mutate, :z, Any[2^53 + 1, 2.0], 2, false, (gq, 2))) ==
         "mutate: an integer has no exact Float64 value. Got z holds 9007199254740993 in " *
         "group g = \"b\". Convert the values yourself, or return only integers or only " *
         "floats. Float64 holds every integer up to 2^53."
@@ -1182,6 +1204,9 @@ end
         mixed("Int64", "a", "String", "b")
     # the engine pieces
     @test TableOps._unifytype(:mutate, :z, Type[], nothing) === Missing
+    @test msg(() -> TableOps._unifytype(:summarize, :z, Type[Int, String], nothing)) ==
+        "summarize: a column mixes element types. Got z holds Int64 and String. " *
+        "Give the column one element type, for example by converting the values."
     @test TableOps._unifytype(:mutate, :z, Type[Int64, Union{Missing,Float32}], g2) ===
         Union{Missing,Float64}
     @test TableOps._unifytype(:mutate, :z, Type[Missing, Int8, UInt8], g3) ===
@@ -1557,19 +1582,19 @@ end
         "The group has 2 rows, numbered 1 to 2."
     @test msg(() -> slice(gv, 2)) ==                         # b has one row
         "slice: row number out of range. Got 2 in group g = \"b\". " *
-        "The group has 1 rows, numbered 1 to 1."
+        "The group has 1 row, numbered 1 to 1."
     @test msg(() -> slice(g2k, 3)) ==
         "slice: row number out of range. Got 3 in group a = 1, b = \"x\". " *
         "The group has 2 rows, numbered 1 to 2."
     @test msg(() -> slice(gu, 2)) ==
         "slice: row number out of range. Got 2 in group 組 = \"b\". " *
-        "The group has 1 rows, numbered 1 to 1."
+        "The group has 1 row, numbered 1 to 1."
     @test msg(() -> slice(gmk, 3)) ==
         "slice: row number out of range. Got 3 in group k = 1. " *
         "The group has 2 rows, numbered 1 to 2."
     @test msg(() -> slice(group_by(Table(; k = um(Int)[missing, 1], v = [1, 2]), :k), 2)) ==
         "slice: row number out of range. Got 2 in group k = 1. " *
-        "The group has 1 rows, numbered 1 to 1."
+        "The group has 1 row, numbered 1 to 1."
     @test msg(() -> slice(gs, [true, false])) == msg(() -> slice(ts, [true, false]))
     @test msg(() -> slice(gs, [true, false])) !== nothing
     @test msg(() -> slice(gs, 1.5)) == msg(() -> slice(ts, 1.5))
@@ -1584,7 +1609,7 @@ end
         "slice_sample: n is larger than the number of rows. Got n = 3 with 2 rows in " *
         "group g = \"a\". Use a smaller n, or replace = true to sample with replacement."
     @test msg(() -> slice_sample(gv; n = 2, rng = StableRNG(1))) ==
-        "slice_sample: n is larger than the number of rows. Got n = 2 with 1 rows in " *
+        "slice_sample: n is larger than the number of rows. Got n = 2 with 1 row in " *
         "group g = \"b\". Use a smaller n, or replace = true to sample with replacement."
     @test msg(() -> TableOps._slice_sample(gs, 3, StableRNG(1), false, 99)) ==
         "slice_sample: n is larger than the number of rows. Got n = 99 with 2 rows in " *
@@ -1930,8 +1955,10 @@ end
         :glimpse => (() -> glimpse(devnull, gt), Nothing),
         :copy => (() -> copy(gt), GroupedTable)]
     for (verb, (f, T)) in calls
-        r = try f() catch e; e end
-        @test !(r isa MethodError) && r isa T
+        @testset "$verb" begin
+            r = try f() catch e; e end
+            @test !(r isa MethodError) && r isa T
+        end
     end
     @test length(calls) == 25
 end

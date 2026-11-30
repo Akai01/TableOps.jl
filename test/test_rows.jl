@@ -956,6 +956,12 @@ end
     @test msg(() -> slice_sample(d; n = 6, rng = StableRNG(1))) ==
         "slice_sample: n is larger than the number of rows. Got n = 6 with 5 rows. " *
         "Use n = 5 or less, or replace = true to sample with replacement."
+    one = Table(; a = [1])
+    @test msg(() -> slice(one, 2)) == "slice: row number out of range. Got 2. " *
+        "The table has 1 row, numbered 1 to 1."
+    @test msg(() -> slice_sample(one; n = 2, rng = StableRNG(1))) ==
+        "slice_sample: n is larger than the number of rows. Got n = 2 with 1 row. " *
+        "Use n = 1 or less, or replace = true to sample with replacement."
     @test msg(() -> slice_sample(d; n = 6, rng = StableRNG(1), replace = false)) ==
         msg(() -> slice_sample(d; n = 6, rng = StableRNG(1)))
     @test msg(() -> slice_sample(d; n = big(10)^30, rng = StableRNG(1))) ==

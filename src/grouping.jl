@@ -185,7 +185,8 @@ appearance. Verbs treat a grouped table like this:
 | `where` | grouped; run per group; the rows keep the order of the parent |
 | `slice*` | grouped; run per group; the rows come group by group |
 | `arrange` | grouped; groups and their order kept; `by_group = true` sorts by group first |
-| `summarize`, `tally` | a plain `Table` with one row per group |
+| `summarize` | a plain `Table` with one row per group |
+| `tally` | a plain `Table` with one row per group, or per group and pick |
 | `group_by` | grouped; replaces the grouping |
 | `ungroup`, `as_table` | the parent table |
 
@@ -399,7 +400,8 @@ Tables.columnnames(gt::GroupedTable) = Tables.columnnames(getfield(gt, :parent))
 Tables.schema(gt::GroupedTable) = Tables.schema(getfield(gt, :parent))
 
 # The first row of a group is the smallest row of it.
-function _grouplabel(gt::GroupedTable, g::Int)::String
+function _grplabel(grp::Tuple{GroupedTable,Int})::String
+    gt, g = grp
     ix = getfield(gt, :index)
     i = ix.perm[ix.starts[g]]
     p = getfield(gt, :parent)
@@ -426,8 +428,7 @@ function glimpse(io::IO, gt::GroupedTable)
     glimpse(io, getfield(gt, :parent))
 end
 
-_grplabel(::Nothing) = ""
-_grplabel(grp::Tuple{GroupedTable,Int}) = _grouplabel(grp[1], grp[2])
+_grp(gt, g::Int) = gt === nothing ? nothing : (gt, g)
 
 # grp is (gt, g) inside a group, else nothing.
 _ingroup(grp) = grp === nothing ? "" : " in group $(_grplabel(grp))"
@@ -439,16 +440,16 @@ function _gsorted(t::Table, gi::GroupIndex, names::Vector{Symbol},
 end
 
 # A function of the table needs every column.
-function _needed(specs::Vector{ColSpec}, t::Table)::Vector{Symbol}
-    out = Symbol[]
-    for s in specs
-        if !isempty(s.inputs)
-            append!(out, s.inputs)
-        elseif !(s.f isa Returns)
-            return copy(getfield(t, :names))
-        end
-    end
-    unique(out)
+function _needed(s::ColSpec, t::Table)::Vector{Symbol}
+    isempty(s.inputs) || return unique(s.inputs)
+    s.f isa Returns ? Symbol[] : copy(getfield(t, :names))
+end
+
+# The group columns, from the first row of each group.
+function _keycols(gt::GroupedTable, verb::Symbol)::Vector{AbstractVector}
+    gi, base = getfield(gt, :index), getfield(gt, :parent)
+    firsts = Int[gi.perm[gi.starts[g]] for g in 1:gi.ngroups]
+    AbstractVector[_gather(_column(base, k, verb), firsts) for k in getfield(gt, :keys)]
 end
 
 # Shares names and lookup: no Dict per group.
@@ -461,9 +462,6 @@ function _rungroup(s::ColSpec, st::Table, a::Int, b::Int, verb::Symbol)
     isempty(s.inputs) && return s.f isa Returns ? s.f(nothing) : s.f(_window(st, a, b))
     s.f(AbstractVector[view(_column(st, c, verb), a:b) for c in s.inputs]...)
 end
-
-_groupvec(verb::Symbol, name::Symbol, r, m::Int, grp)::Vector =
-    _finish(verb, name, r, m, false, grp)
 
 function _fillparts(::Type{T}, parts::Vector{Vector},
                     starts::Vector{Int})::Vector{T} where {T}
@@ -485,8 +483,8 @@ function _unifytype(verb::Symbol, name::Symbol, types::Vector{Type},
     end
     S = _mergetypes(seen)
     S isa Tuple && _argerror(verb, "a column mixes element types",
-        Text("$name holds $(seen[S[1]]) in group $(_grplabel((gt, at[S[1]]))) and " *
-             "$(seen[S[2]]) in group $(_grplabel((gt, at[S[2]])))"),
+        Text("$name holds $(seen[S[1]])$(_ingroup(_grp(gt, at[S[1]]))) and " *
+             "$(seen[S[2]])$(_ingroup(_grp(gt, at[S[2]])))"),
         "Give the column one element type, for example by converting the values.")
     S === Union{} ? Missing : miss ? Union{Missing,S} : S
 end
@@ -503,6 +501,9 @@ function _unify(verb::Symbol, name::Symbol, parts::Vector{Vector},
     _fillparts(T, parts, getfield(getfield(gt, :index), :starts))
 end
 
+const _PERGROUP = " A vector is used per group; " *
+    "call ungroup first to add one value per row."
+
 # Function barrier: s has a concrete type in here.
 function _mutparts(s::ColSpec, st::Table, gt::GroupedTable)::Vector{Vector}
     gi = getfield(gt, :index)
@@ -510,7 +511,9 @@ function _mutparts(s::ColSpec, st::Table, gt::GroupedTable)::Vector{Vector}
     for g in 1:gi.ngroups
         a, b = gi.starts[g], gi.starts[g + 1] - 1
         r = _rungroup(s, st, a, b, :mutate)
-        parts[g] = _groupvec(:mutate, s.name, r, b - a + 1, (gt, g))
+        hint = s.f isa Returns && r isa AbstractVector && length(r) == nrow(gt) ?
+            _PERGROUP : ""
+        parts[g] = _finish(:mutate, s.name, r, b - a + 1, false, (gt, g), hint)
     end
     parts
 end
@@ -528,7 +531,7 @@ function _mutate(gt::GroupedTable, specs::Vector{ColSpec})::GroupedTable
     gi.ngroups == 0 && return _rewrap(gt, _mutate(t, specs), keys)
     back = invperm(gi.perm)
     for s in specs
-        st = _gsorted(t, gi, _needed(ColSpec[s], t))
+        st = _gsorted(t, gi, _needed(s, t))
         v = _unify(:mutate, s.name, _mutparts(s, st, gt), gt)
         t = _setcolumn(t, s.name, _gather(v, back))
     end
@@ -570,7 +573,7 @@ function _where(gt::GroupedTable, specs::Vector{ColSpec})::GroupedTable
     gi.ngroups == 0 && return _rewrap(gt, _where(t, specs), getfield(gt, :keys))
     keep = fill(true, nrow(t))
     for (k, s) in enumerate(specs)
-        st = _gsorted(t, gi, _needed(ColSpec[s], t), :where)
+        st = _gsorted(t, gi, _needed(s, t), :where)
         _wheregroups!(keep, s, st, gt, k)
     end
     inrow = Vector{Bool}(undef, nrow(t))
@@ -628,7 +631,7 @@ end
 
 function _toofew(gt::GroupedTable, g::Int, N::Int, shown)
     _argerror(:slice_sample, "n is larger than the number of rows",
-        Text("n = $shown with $N rows in group $(_grplabel((gt, g)))"),
+        Text("n = $shown with $(_rows(N)) in group $(_grplabel((gt, g)))"),
         "Use a smaller n, or replace = true to sample with replacement.")
 end
 

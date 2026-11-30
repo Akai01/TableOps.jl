@@ -95,6 +95,9 @@ Tables.getcolumn(x::SharedColumns, ::Symbol) = x.v
     @test msg(() -> Table(; a = [1, 2, 3], b = [1, 2])) ==
         "Table: columns have different lengths. Got a has 3 rows, b has 2. " *
         "Give every column the same number of rows."
+    @test msg(() -> Table(; a = [1], b = [1, 2])) ==
+        "Table: columns have different lengths. Got a has 1 row, b has 2. " *
+        "Give every column the same number of rows."
     @test_throws ArgumentError Table(; a = [1, 2], b = [1, 2], c = [1])
     @test msg(() -> Table(; a = [1, 2], b = [1, 2], c = [1])) ==
         "Table: columns have different lengths. Got a has 2 rows, c has 1. " *

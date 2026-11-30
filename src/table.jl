@@ -79,7 +79,7 @@ function _checkcolumns(names::Vector{Symbol}, columns::Vector{AbstractVector})
     for i in 2:length(columns)
         length(columns[i]) == length(columns[1]) && continue
         _argerror(:Table, "columns have different lengths",
-            Text("$(names[1]) has $(length(columns[1])) rows, " *
+            Text("$(names[1]) has $(_rows(length(columns[1]))), " *
                  "$(names[i]) has $(length(columns[i]))"),
             "Give every column the same number of rows.")
     end

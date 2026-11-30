@@ -76,7 +76,7 @@ function _spec(verb::Symbol, name::Symbol, x::Pair)
 end
 
 function _spec(verb::Symbol, name::Symbol, x)
-    _checkvalue(verb, name, x)
+    verb === :summarize ? _single(name, x, nothing) : _checkvalue(verb, name, x)
     ColSpec(name, Symbol[], Returns(x), ())
 end
 

@@ -382,11 +382,11 @@ end
 
 # grp is (gt, g) inside a group, else nothing.
 function _finish(verb::Symbol, name::Symbol, r, n::Int, nocols::Bool,
-                 grp = nothing)::Vector
+                 grp = nothing, hint::String = "")::Vector
     v = _concrete(verb, name, _asvector(verb, name, r, n), grp)
     nonmissingtype(eltype(v)) === Nothing && _nothing(verb, name)
     if length(v) != n
-        length(v) == 1 || _badlength(verb, name, length(v), n, nocols, grp)
+        length(v) == 1 || _badlength(verb, name, length(v), n, nocols, grp, hint)
         v = _recycle(v, n)
     end
     v
@@ -444,7 +444,8 @@ function _mergetypes(seen::Vector{Type})::Union{Type,Tuple{Int,Int}}
         (allnum || !_isnum(seen[i]) || !_isnum(seen[j])) &&
             _combine(Type[seen[i], seen[j]]) === nothing && return (i, j)
     end
-    error("no clashing pair")
+    # A set that fails to combine has a failing pair.
+    error("unreachable: no clashing pair")
 end
 
 # Only an integer can lose its value in a float.
@@ -486,12 +487,13 @@ function _recycle(v::Vector{T}, n::Int)::Vector{T} where {T}
     out
 end
 
-_badlength(verb::Symbol, name::Symbol, len::Int, n::Int, nocols::Bool, grp = nothing) =
+_badlength(verb::Symbol, name::Symbol, len::Int, n::Int, nocols::Bool, grp = nothing,
+           hint::String = "") =
     _argerror(verb, "a column has the wrong length",
     Text("$name has $len rows, the " *
          (grp === nothing ? "table" : "group $(_grplabel(grp))") * " has $n"),
     nocols ? "Build a table from vectors with Table(; name = vector)." :
-    "Return a single value (repeated for every row) or exactly $n values.")
+    "Return a single value (repeated for every row) or exactly $(_values(n))." * hint)
 
 function _setcolumn(t::Table, name::Symbol, v::Vector)::Table
     names, cols = copy(getfield(t, :names)), copy(getfield(t, :columns))

@@ -424,7 +424,7 @@ end
         "Build a table from vectors with Table(; name = vector)."
     @test msg(() -> mutate(row1; c = [5, 6])) ==
         "mutate: a column has the wrong length. Got c has 2 rows, the table has 1. " *
-        "Return a single value (repeated for every row) or exactly 1 values."
+        "Return a single value (repeated for every row) or exactly 1 value."
     c5 = "mutate: a value must be a single value or a vector. Got "
     c5fix = ". Pass a vector with one value per row (collect a generator first), " *
         "or wrap the value in a vector: name = [x]."

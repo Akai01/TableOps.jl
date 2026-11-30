@@ -157,6 +157,12 @@ renames the key. `distinct` adds the group columns to its picks, keys first, as
 dplyr does. On a grouped table with no rows, `mutate`, `where`, the `slice_*`
 verbs and `arrange` behave as on an ungrouped table with no rows *(own choice)*.
 
+`group_by` needs at least one column and replaces any earlier grouping; a key
+whose element type has no order (`Complex`, `Any`) needs `sort = false`. Groups
+that lose all their rows (`where`, `slice_*`) disappear. Two grouped tables are
+equal when their keys, their group order and their data are; a grouped table is
+never equal to a plain table, and it cannot be changed in place *(own choice)*.
+
 ### `PanelTable`
 
 A table of several time series: a `Table` plus its `id` columns (zero or more;
@@ -316,6 +322,8 @@ bind_rows(ts...; id = nothing)           bind_cols(ts...)
 - **Grouping:** all `missing` keys form one group, listed last. In `distinct`
   and `tally`, `missing` is one key as well, so the verbs agree; `distinct` keeps
   the first occurrence, in the original order (see Order) *(own choice)*.
+  `n_distinct` counts `missing` as one value too, as dplyr and polars do
+  *(own choice; pandas' `nunique` skips it)*.
 - **Joins:** `missing` keys never match (as SQL `NULL`); `match_missing = true`
   makes them match. `NaN` keys are ordinary values and match each other.
 - **Key equality** (grouping, `distinct`, joins, set operations) is Julia's
@@ -340,6 +348,10 @@ Every verb has a documented, deterministic output order.
   order. `missing` is never selected. In a column with `missing`, an `n` above
   the number of present values is an error; without `missing`, an `n` above the
   row count returns all rows *(own choice)*.
+- On a grouped table the `slice_*` verbs return the rows group by group, in group
+  order; each group's rows in that verb's own order. `where` keeps the table's row
+  order; `arrange` sorts the whole table and ignores the groups unless
+  `by_group = true` sorts by group first *(own choice)*.
 - Groups are sorted by key; `group_by(…; sort = false)` keeps the order of first
   appearance.
 - `distinct` keeps the first occurrence of each row, in the original order.
@@ -356,12 +368,16 @@ Every verb has a documented, deterministic output order.
 - A `mutate` result with an abstract element type is narrowed to the one
   concrete type it holds (plus `missing`). Results of different number types,
   from different groups or within one result, combine by the combine rule below;
-  any other mix is an error naming both groups. An empty result
-  with no concrete type becomes a `Vector{Missing}` *(own choice)*.
+  any other mix is an error naming the two clashing groups (or none on a table
+  without groups). An empty result with no concrete type becomes a
+  `Vector{Missing}` *(own choice)*.
 - In `summarize`, each result must be a single value per group; otherwise the
   error suggests `mutate`. `summarize` returns an ungrouped `Table` (a
   `PanelTable` for panels, see below), with the group columns first
-  *(own choice)*.
+  *(own choice)*. A vector is not a single value, even of length 1; a result named
+  like a group column, and a `summarize` with no specifications, are errors. A
+  result column holds `missing` in its element type only if some group gave
+  `missing` *(own choice)*.
 - `summarize` on a table with no rows and no groups calls each function on the
   empty columns and returns one row; with groups it returns no rows. If a
   function fails on that empty input (such as `maximum`), the error names the
@@ -633,6 +649,8 @@ Used to verify the decisions above.
   nulls, views from the users. *PVLDB* 15(11). doi:10.14778/3551793.3551818
 - Brass, S. & Goldberg, C. (2006). Semantic errors in SQL queries: a quite
   complete list. *J. Systems and Software* 79(5). doi:10.1016/j.jss.2005.06.028
+- Graefe, G. (1993). Query evaluation techniques for large databases. *ACM
+  Computing Surveys* 25(2), 73-169. doi:10.1145/152610.152611
 - IEEE Std 754-2019, IEEE Standard for Floating-Point Arithmetic.
   doi:10.1109/IEEESTD.2019.8766229
 - Galappaththi, A., Nadi, S. & Treude, C. (2024). An empirical study of API

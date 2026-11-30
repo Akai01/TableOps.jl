@@ -128,7 +128,7 @@ end
     @test msg(() -> summarize(gx; v = :x)) == msg(() -> summarize(gx; v = :x => (x -> x)))
     @test msg(() -> summarize(gx; v = [1, 2])) ==
         "summarize: a result must be a single value per group. Got v gave a vector of 2 " *
-        "values in group g = \"a\"." * S1END
+        "values." * S1END
     @test msg(() -> summarize(gx; v = :x => each(x -> x))) ==
         msg(() -> summarize(gx; v = :x => (x -> x)))
     zc = summarize(gx; z = :x => (x -> sum(x) > 6 ? 1 : 1.5)).z
@@ -193,9 +193,33 @@ end
         "summarize: the left side of => must be a column name or a non-empty vector of " *
         "names. Got 5. Write :a => f or [:a, :b] => f."
     @test msg(() -> summarize(gx; z = (1, 2))) ==
-        "summarize: a value must be a single value or a vector. Got (1, 2). " *
-        "Pass a vector with one value per row (collect a generator first), or wrap " *
-        "the value in a vector: name = [x]."
+        "summarize: a result must be a single value per group. Got z gave a value of " *
+        "type Tuple{Int64, Int64}." * S1END
+    @test msg(() -> summarize(gx; z = [1])) ==
+        "summarize: a result must be a single value per group. Got z gave a vector of " *
+        "1 value." * S1END
+    @test msg(() -> summarize(gx; z = [1, 2, 3])) ==
+        "summarize: a result must be a single value per group. Got z gave a vector of " *
+        "3 values." * S1END
+    @test msg(() -> summarize(gx; z = Table(; a = [1]))) ==
+        "summarize: a result must be a single value per group. Got z gave a table." *
+        S1END
+    @test msg(() -> summarize(tg; z = (1, 2))) == msg(() -> summarize(gx; z = (1, 2)))
+    @test msg(() -> summarize(z = [1])) == msg(() -> summarize(gx; z = [1]))
+    zm = summarize(gx; z = missing)
+    @test isequal(zm.z, [missing, missing])
+    @test eltype(zm.z) == Missing
+    nothingmsg = "summarize: a function returned nothing for z. Got nothing. " *
+        "Return a value; use missing for an absent one."
+    @test msg(() -> summarize(gx; z = nothing)) == nothingmsg
+    @test msg(() -> summarize(z = nothing)) == nothingmsg
+    @test msg(() -> summarize(gx; z = 1:2)) ==
+        "summarize: a result must be a single value per group. Got z gave a vector of " *
+        "2 values." * S1END
+    @test msg(() -> mutate(gx; z = (1, 2))) ==
+        "mutate: a value must be a single value or a vector. Got (1, 2). " *
+        "Pass a vector with one value per row (collect a generator first), " *
+        "or wrap the value in a vector: name = [x]."
     @test msg(() -> summarize(5)) ==
         "summarize: the first argument is neither a table nor a column specification. " *
         "Got 5. Pass a table, or specifications such as summarize(total = :x => sum) " *
@@ -608,6 +632,12 @@ end
     @test n_distinct(view([1, 2, 1, 3], 2:4)) == 3
     @test n_distinct(collect(skipmissing([1, missing, 1, 2]))) == 2
     @test n_distinct([1 + 2im, 1 + 2im]) == 1
+    nn = reinterpret(Float64, 0xfff8000000000000)
+    pn = reinterpret(Float64, 0x7ff8000000000001)
+    @test n_distinct([NaN, nn, pn]) == 1 && n_distinct([NaN, nn, pn, 1.0]) == 2
+    @test n_distinct(um(Float64)[NaN, nn, missing, pn]) == 2
+    @test n_distinct(Float32[NaN, reinterpret(Float32, 0xffc00000)]) == 1
+    @test n_distinct([NaN, 1.0], [nn, 1.0]) == 2
     @test n_distinct(Any[1, 1.0, "a"]) == 2
     @test n_distinct([1, missing], [missing, 1]) == 2
     @test n_distinct(n_distinct([1, 2]):n_distinct([1, 2, 3])) == 2

@@ -386,9 +386,10 @@ function _badrow(rows::AbstractVector, N::Int, grp = nothing)
     for r in rows
         (r < 1 || r > N) || continue
         grp === nothing && _argerror(:slice, "row number out of range", r,
-            N == 0 ? "The table has no rows." : "The table has $N rows, numbered 1 to $N.")
+            N == 0 ? "The table has no rows." :
+                "The table has $(_rows(N)), numbered 1 to $N.")
         _argerror(:slice, "row number out of range", Text(_fmt_value(r) * _ingroup(grp)),
-            "The group has $N rows, numbered 1 to $N.")
+            "The group has $(_rows(N)), numbered 1 to $N.")
     end
 end
 
@@ -802,7 +803,7 @@ function _slice_sample(t::Table, n::Int, rng, replace::Bool, shown = n)::Table
         "cannot sample from a table with no rows", Text("n = $shown with 0 rows"),
         "Use n = 0.")
     !replace && n > N && _argerror(:slice_sample,
-        "n is larger than the number of rows", Text("n = $shown with $N rows"),
+        "n is larger than the number of rows", Text("n = $shown with $(_rows(N))"),
         "Use n = $N or less, or replace = true to sample with replacement.")
     _take(t, _sample_rows(rng, N, n, replace))
 end

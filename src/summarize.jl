@@ -152,8 +152,6 @@ _nosummaries() = _argerror(:summarize, "no summaries", Text("no specifications")
 # One group of all rows, also when there are none.
 _wholeindex(n::Int)::GroupIndex = GroupIndex(ones(Int, n), 1)
 
-_values(n::Int) = "$n value$(n == 1 ? "" : "s")"
-
 function _single(name::Symbol, r, grp)
     what = r isa AbstractVector ? "a vector of $(_values(length(r)))" :
         _istable(r) ? "a table" :
@@ -198,12 +196,10 @@ function _sumparts(s::ColSpec, st::Table, gi::GroupIndex, gt,
     for g in 1:gi.ngroups
         a, b = gi.starts[g], gi.starts[g + 1] - 1
         r = empty ? _runempty(s, st, b) : _rungroup(s, st, a, b, :summarize)
-        parts[g] = _single(s.name, r, gt === nothing ? nothing : (gt, g))
+        parts[g] = _single(s.name, r, _grp(gt, g))
     end
     parts
 end
-
-_grp(gt, g::Int) = gt === nothing ? nothing : (gt, g)
 
 function _notvector(s::ColSpec, r)
     _argerror(:summarize, "grouped_reduce returned something that is not a vector",
@@ -287,7 +283,7 @@ function _summaryvec(s::ColSpec, base::Table, gi::GroupIndex, gt)::Vector
         r === nothing || return r
         isempty(gi.perm) || return _reduce1(s.f, _gather(col, gi.perm), gi, s.name, gt)
     end
-    st = _gsorted(base, gi, _needed(ColSpec[s], base), :summarize)
+    st = _gsorted(base, gi, _needed(s, base), :summarize)
     empty = gt === nothing && nrow(base) == 0
     _unifyparts(s.name, _sumparts(s, st, gi, gt, empty), gt)
 end
@@ -304,9 +300,8 @@ function _summarize(t::AbstractTable, specs::Vector{ColSpec})::Table
             "Give the result another name, for example total = ..., or call " *
             "ungroup first.")
     end
-    firsts = isempty(keys) ? Int[] : Int[gi.perm[gi.starts[g]] for g in 1:gi.ngroups]
     names = copy(keys)
-    cols = AbstractVector[_gather(_column(base, k, :summarize), firsts) for k in keys]
+    cols = gt === nothing ? AbstractVector[] : _keycols(gt, :summarize)
     for s in specs
         push!(names, s.name)
         push!(cols, _summaryvec(s, base, gi, gt))
@@ -359,10 +354,8 @@ function n_distinct(xs...)
             Text("$(length(xs[1])) and $(length(x)) rows"),
             "Pass vectors of the same length.")
     end
-    _n_distinct(AbstractVector[xs...])
+    encode_keys(AbstractVector[xs...]; sort = false)[2]
 end
-
-_n_distinct(cols::Vector{AbstractVector})::Int = encode_keys(cols; sort = false)[2]
 
 const _RealTypes = Union{_TableInt,Float32,Float64}
 
@@ -522,10 +515,8 @@ function _tally(gt::GroupedTable, picks::Tuple, name::Symbol)::Table
 end
 
 function _tallygroups(gt::GroupedTable, name::Symbol)::Table
-    keys, gi, base = getfield(gt, :keys), getfield(gt, :index), getfield(gt, :parent)
+    keys, gi = getfield(gt, :keys), getfield(gt, :index)
     name in keys && _argerror(:tally, "the count column has the name of a group column",
         name, "Choose another name, for example name = :count.")
-    firsts = Int[gi.perm[gi.starts[g]] for g in 1:gi.ngroups]
-    cols = AbstractVector[_gather(_column(base, k, :tally), firsts) for k in keys]
-    _newtable(push!(copy(keys), name), push!(cols, diff(gi.starts)))
+    _newtable(push!(copy(keys), name), push!(_keycols(gt, :tally), diff(gi.starts)))
 end

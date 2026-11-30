@@ -11,12 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `group_by`, `ungroup` and `GroupedTable`: the group index is computed once;
   groups are sorted by key (`sort = false` keeps first appearance), `missing` is
-  one group, sorted last; printing shows the number of groups and the keys.
+  one group, sorted last; printing shows the number of groups and the keys, cut to the
+  display width, and the table below it is one line shorter. `group_by` needs at
+  least one column, replaces an earlier grouping, and needs `sort = false` for keys
+  with no order (`Complex`, `Any`). `ungroup` and `as_table` give the parent table.
 - `==`, `isequal`, `hash` and `copy` for a grouped table: equal keys, equal groups in
   the same order and equal parents (`==` can return `missing`, as for `Table`); `copy`
-  is independent of the source. `gt.col = v` is an error with the fix. The header of a
-  printed grouped table is cut to the display width and the table below it is one line
-  shorter. `n_distinct` accepts a column that does not use 1-based indexing, by position.
+  is independent of the source. `gt.col = v` is an error with the fix.
 - `mutate` on a grouped table: each specification runs per group (`:x => cumsum`,
   `name = t -> …`); a result of length 1 is repeated for the group; results of
   different groups must have the same element type, except that fixed-size numbers
@@ -27,19 +28,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Float64`; an integer that `Float64` cannot hold exactly (some beyond 2^53) is an
   error, and so is any other mix (`Bool`, `BigInt`, `Rational`, `Complex`, `String`).
   A result that mixes numbers inside one group, or in `mutate` on a plain table,
-  combines the same way; a group column cannot be changed.
+  combines the same way; a group column cannot be changed. A vector value
+  (`name = [1, 2]`) is used per group: its length must be the group's or 1.
 - `where` and `distinct` on a grouped table work per group: a condition sees the
   whole group, a function of the table may give one value for the group
   (`where(gt, t -> sum(t.x) > 3)` keeps whole groups), groups left with no rows
   disappear, and `distinct` adds the group columns to its picks, keys first.
 - `slice`, `slice_head`, `slice_tail`, `slice_min`, `slice_max`, `slice_sample` and
   `arrange` on a grouped table: the slice verbs run per group and return the rows
-  group by group; `arrange(…; by_group = true)` orders by group first.
+  group by group; `arrange(…; by_group = true)` orders by group first. On a grouped
+  table with no rows, `mutate`, `where`, the `slice_*` verbs and `arrange` act as on
+  an ungrouped table with no rows.
 - `summarize` (alias `summarise`): one value per group, group columns first; a table
-  that is not grouped is one group, also with no rows; `grouped_reduce` is the
+  that is not grouped is one group, also with no rows; each result must be one value,
+  and a vector, even of length 1, is an error; `grouped_reduce` is the
   extension point for fast reductions.
 - `n_distinct` counts distinct values or rows (`missing` is one value, as in
-  `distinct`). `summarize` computes `length`, `n_distinct`, `first` and `last`
+  `distinct`; a column that does not use 1-based indexing is counted by position).
+  `summarize` computes `length`, `n_distinct`, `first` and `last`
   (concrete columns), `minimum` and `maximum` of `Bool`, `Int8`–`UInt64`, `Float32` and
   `Float64`, and the `sum` of `Bool` and `Int8`–`Int64`/`UInt8`–`UInt64`, in one pass
   per column; each gives the same value (`isequal`) and type as calling the function
@@ -49,7 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `mean`, `var`, `std`, `median` and `quantile` from Statistics work in `summarize`,
   with exact results, without TableOps depending on Statistics.
 - `tally`: the number of rows per key (`missing` is one key), sorted by key; `tally(t)`
-  counts all rows, and `tally(gt)` counts per group.
+  counts all rows, `tally(gt)` counts per group, and `tally(gt, picks...)` counts per
+  group and pick.
 - `select`, `rename`, `relocate` and `pull` accept a grouped table; `select`
   refuses to drop a group column and, like `rename`, follows a renamed one.
 - `slice_sample`: a reproducible random sample of rows; `rng` is required,
