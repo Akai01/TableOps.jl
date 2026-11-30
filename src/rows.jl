@@ -107,16 +107,23 @@ function _where_rows(t::Table, specs::Vector{ColSpec})::Vector{Int}
     findall(keep)
 end
 
+# A condition that may give one value per group (HAVING).
+struct _GroupCond{F} <: Function
+    f::F
+end
+(c::_GroupCond)(args...) = c.f(args...)
+
 # The call into _and! is the barrier for the typed loop.
-function _andcond!(keep::AbstractVector{Bool}, r, k::Int, whole::Bool, grp = nothing)
+function _andcond!(keep::AbstractVector{Bool}, r, k::Int, whole::Bool, grp = nothing,
+                   having::Bool = false)
     n = length(keep)
     if r isa AbstractVector
         length(r) == n && return _and!(keep, r, k, grp)
-        length(r) == 1 || _badcondlength(k, length(r), n, whole, grp)
-        whole || _onepercol(k, r[1], n, grp)
+        length(r) == 1 || _badcondlength(k, length(r), n, whole, grp, having)
+        whole || having || _onepercol(k, r[1], n, grp)
         r = r[1]
     else
-        whole || _onepercol(k, r, n, grp)
+        whole || having || _onepercol(k, r, n, grp)
     end
     r === true && return keep
     (r === false || r === missing) && return fill!(keep, false)
@@ -147,12 +154,14 @@ _onepercol(k::Int, x, n::Int, grp = nothing) = _argerror(:where,
     "Write :x => each(f) to test each value, or a function of the table " *
     "such as t -> … for one value for the whole $(grp === nothing ? "table" : "group").")
 
-_badcondlength(k::Int, m::Int, n::Int, whole::Bool, grp = nothing) = _argerror(:where,
+_badcondlength(k::Int, m::Int, n::Int, whole::Bool, grp = nothing,
+               having::Bool = false) = _argerror(:where,
     "a condition has the wrong length",
     Text("condition $k has $m rows, the " *
          (grp === nothing ? "table" : "group $(_grplabel(grp))") * " has $n"),
     whole ? "Return one true or false per row, or a single one for every row." :
-        "Return one value per row, or use :x => each(f).")
+        having ? "Return one value per row, one value for the whole group, or use " *
+            ":x => each(f)." : "Return one value per row, or use :x => each(f).")
 
 struct Desc
     name::Symbol

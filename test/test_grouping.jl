@@ -1032,6 +1032,85 @@ end
     @test msg(() -> gx |> where(t -> 5)) == msg(() -> where(gx, t -> 5))
 end
 
+@testset "grouped where: a column condition gives one value per row" begin
+    onegrp(v, n = 2) = "where: a condition on columns must give one value per row. " *
+        "Got condition 1 gave $v for $n rows in group g = \"a\". Write :x => each(f) " *
+        "to test each value, or a function of the table such as t -> … for one value " *
+        "for the whole group."
+    gc = group_by(Table(; g = ["a", "a", "b"], x = [1, 1, 2],
+                        c = Union{Missing,Int}[1, missing, 3]), :g)
+    # Julia's whole-vector predicates give one Bool: an error, not a verdict
+    @test msg(() -> where(gc, :c => !ismissing)) == onegrp(true)
+    @test msg(() -> where(gc, :x => ==(1))) == onegrp(false)
+    @test msg(() -> where(gx, :x => ==(1))) == onegrp(false)
+    @test msg(() -> where(gx, :x => in([1]))) == onegrp(false)
+    @test msg(() -> where(gx, :x => (x -> sum(x) > 6))) == onegrp(false)
+    @test msg(() -> where(gx, [:x, :x] => ((a, b) -> a > b))) == onegrp(false)
+    @test msg(() -> where(gx, :x => (x -> true), :x => each(>(0)))) == onegrp(true)
+    @test msg(() -> where(gx, :x => each(>(0)), :x => (x -> missing))) ==
+        replace(onegrp("missing"), "condition 1" => "condition 2")
+    gm2 = group_by(Table(; k = Union{Missing,Int}[1, missing, 1, missing],
+                         v = [1, 2, 3, 4]), :k)
+    @test msg(() -> where(gm2, :v => (x -> Bool[true]))) ==
+        "where: a condition on columns must give one value per row. Got condition 1 " *
+        "gave true for 2 rows in group k = 1. Write :x => each(f) to test each value, " *
+        "or a function of the table such as t -> … for one value for the whole group."
+    @test msg(() -> gx |> where(:x => (x -> sum(x) > 6))) ==
+        msg(() -> where(gx, :x => (x -> sum(x) > 6)))
+end
+
+@testset "grouped where: a _GroupCond gives one value per group" begin
+    G = TableOps._GroupCond
+    # a holds x = 2, 4 (sum 6); b holds 1, 3, 5 (sum 9)
+    r = where(gx, :x => G(x -> sum(x) > 6))
+    @test r isa GroupedTable && r.x == [1, 3, 5] && r.g == ["b", "b", "b"]
+    @test gf(gf(r, :index), :ngroups) == 1 && gf(gf(r, :index), :codes) == [1, 1, 1]
+    @test same_table(gx |> where(:x => G(x -> sum(x) > 6)), r)
+    @test same_table(where(gx, :x => G(x -> [sum(x) > 6])), r)
+    @test same_table(where(gx, :x => G(x -> BitVector([sum(x) > 6]))), r)
+    @test same_table(where(gx, :x => G(x -> Union{Missing,Bool}[sum(x) > 6])), r)
+    @test same_table(where(gx, [:x, :g] => G((x, g) -> sum(x) > 6)), r)
+    @test same_table(where(gx, G(t -> sum(t.x) > 6)), r)
+    @test same_table(where(gx, :x => G(x -> sum(x) > 6), :x => G(x -> true)), r)
+    @test where(gx, :x => G(x -> sum(x) > 100)).x == Int[]
+    @test where(gx, :x => G(x -> sum(x) > 100)) isa GroupedTable
+    @test where(gx, :x => G(x -> true)).x == tg.x
+    @test where(gx, :x => G(x -> missing)).x == Int[]
+    @test where(gx, :x => G(x -> [missing])).x == Int[]
+    @test where(gx, :x => G(x -> ifelse(sum(x) > 6, true, missing))).x == [1, 3, 5]
+    # a per-row condition too: AND, each sees the whole group
+    @test where(gx, :x => G(x -> sum(x) > 6), :x => each(>(1))).x == [3, 5]
+    @test where(gx, :x => each(>(1)), :x => G(x -> sum(x) > 6)).x == [3, 5]
+    # one value per row still works, and a group of one row
+    @test where(gx, :x => G(x -> x .> 2)).x == [3, 4, 5]
+    one = group_by(Table(; g = [1, 2, 2], x = [5, 6, 7]), :g)
+    @test where(one, :x => G(x -> x .> 5)).x == [6, 7]
+    @test where(one, :x => G(x -> sum(x) > 5)).x == [6, 7]
+    # a value that is not Bool is still an error
+    @test msg(() -> where(gx, :x => G(x -> 7))) ==
+        "where: a condition must give true, false or missing. Got condition 1 gave 7 " *
+        "of type Int64 in group g = \"a\". Return Bool values, for example " *
+        ":x => each(>(1))."
+    # a length other than 1 or the rows is still an error
+    @test msg(() -> where(gx, :x => G(x -> Bool[true, false, true]))) ==
+        "where: a condition has the wrong length. Got condition 1 has 3 rows, the " *
+        "group g = \"a\" has 2. Return one value per row, one value for the whole " *
+        "group, or use :x => each(f)."
+    # an ungrouped table still needs one value per row
+    @test msg(() -> where(tg, :x => G(x -> sum(x) > 6))) ==
+        "where: a condition on columns must give one value per row. Got condition 1 " *
+        "gave true for 5 rows. Write :x => each(f) to test each value, or a function " *
+        "of the table such as t -> … for one value for the whole table."
+    # a grouped table with no rows acts as an ungrouped one
+    ge = group_by(Table(; g = Int[], x = Int[]), :g)
+    @test msg(() -> where(ge, :x => G(x -> true))) ==
+        "where: a condition on columns must give one value per row. Got condition 1 " *
+        "gave true for 0 rows. Write :x => each(f) to test each value, or a function " *
+        "of the table such as t -> … for one value for the whole table."
+    @test where(ge, :x => G(x -> Bool[])).x == Int[]
+    check_grouped_input_unchanged(x -> where(x, :x => G(x -> sum(x) > 6)), gx)
+end
+
 @testset "mixes element types inside a group" begin
     gq = group_by(Table(; g = ["a", "b"], x = [1, 2]), :g)
     @test TableOps._finish(:mutate, :z, Any[1, 2.0], 2, false, (gq, 2)) == [1.0, 2.0]

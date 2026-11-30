@@ -562,9 +562,11 @@ function _wheregroups!(keep::Vector{Bool}, s::ColSpec, st::Table, gt::GroupedTab
                        k::Int)
     gi = getfield(gt, :index)
     whole = isempty(s.inputs)
+    having = s.f isa _GroupCond
     for g in 1:gi.ngroups
         a, b = gi.starts[g], gi.starts[g + 1] - 1
-        _andcond!(view(keep, a:b), _rungroup(s, st, a, b, :where), k, whole, (gt, g))
+        _andcond!(view(keep, a:b), _rungroup(s, st, a, b, :where), k, whole, (gt, g),
+                  having)
     end
     keep
 end
