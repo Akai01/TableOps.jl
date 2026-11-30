@@ -157,3 +157,20 @@ end
     @test msg(() -> TableOps._notfound(:select, :revenu, [:a, :revenue])) ==
         "select: column not found. Got :revenu. Did you mean :revenue?"
 end
+
+@testset "show of pickers" begin
+    @test repr(everything()) == "everything()"
+    @test repr(of_type(Int)) == "of_type(Int64)"
+    @test repr(of_type(Union{Missing,Float64})) == "of_type(Union{Missing, Float64})"
+    @test repr(except(:a, "b")) == "except(:a, \"b\")"
+    @test repr(except()) == "except()"
+    @test repr(except([:a, :b], everything())) == "except([:a, :b], everything())"
+    @test sprint(show, MIME"text/plain"(), except(:a)) == "except(:a)"
+    @test repr(Any[everything(), of_type(Int)]) == "Any[everything(), of_type(Int64)]"
+    @test repr(except(except(:a), of_type(Int))) == "except(except(:a), of_type(Int64))"
+    @test repr(except(Symbol("a b"))) == "except(Symbol(\"a b\"))"
+    @test repr(except(:α)) == "except(:α)"
+    @test repr(of_type(AbstractVector{<:Real})) == "of_type(AbstractVector{<:Real})"
+    long = except(Symbol.("c", 1:2000))
+    @test length(sprint(show, long; context = :limit => true)) < 300
+end

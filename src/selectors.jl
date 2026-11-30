@@ -100,6 +100,17 @@ julia> resolve(except(:a), Table(; a = [1], b = [2], c = [3]))
 """
 except(picks...) = Except(picks)
 
+Base.show(io::IO, ::Everything) = print(io, "everything()")
+Base.show(io::IO, ::OfType{T}) where {T} = print(io, "of_type(", T, ")")
+function Base.show(io::IO, e::Except)
+    print(io, "except(")
+    for (i, p) in enumerate(e.picks)
+        i > 1 && print(io, ", ")
+        show(io, p)
+    end
+    print(io, ")")
+end
+
 const _Plain = Union{Symbol,AbstractString,AbstractVector,Function}
 
 """
