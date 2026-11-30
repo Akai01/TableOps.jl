@@ -16,7 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `name = t -> …`); a result of length 1 is repeated for the group; results of
   different groups must have the same element type, except that fixed-size numbers
   combine: integers to the wider integer type (a signed and an unsigned type to the
-  smallest signed type that holds both; `UInt128` with a signed type is an error),
+  smallest signed type that holds both; `UInt128` with a signed type is an error, unless
+  a float is also present),
   floats to the wider float, and integers with floats to a float of at least
   `Float64`; an integer that `Float64` cannot hold exactly (some beyond 2^53) is an
   error, and so is any other mix (`Bool`, `BigInt`, `Rational`, `Complex`, `String`).
@@ -39,7 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   per column; each gives the same value (`isequal`) and type as calling the function
   on each group. Results of different groups combine as in `mutate`. A
   floating-point `sum` is the result of calling `sum` on each group's values. A
-  function of one column is called once per group on a view of that group's values.
+  function of one column is called once per group on a view of that group's values, so
+  `mean`, `var`, `std`, `median` and `quantile` from Statistics work in `summarize`,
+  with exact results, without TableOps depending on Statistics.
 - `select`, `rename`, `relocate` and `pull` accept a grouped table; `select`
   refuses to drop a group column and, like `rename`, follows a renamed one.
 - `slice_sample`: a reproducible random sample of rows; `rng` is required,

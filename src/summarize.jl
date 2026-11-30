@@ -35,7 +35,8 @@ the same type as calling `f` on each group:
 | `minimum`, `maximum` | `Bool`, integers, `Float32`, `Float64`; may hold `missing` |
 
 A sum of floating-point numbers has no fast path: `summarize` calls `sum` on each
-group's values.
+group's values. So do `mean`, `var` and `std` from Statistics: the result is exactly
+what that function gives.
 
 # Examples
 ```jldoctest
@@ -82,11 +83,11 @@ if you need a `Vector`); a function of the table gets a `Table` of those views. 
 results of the groups are collected into a column of the one type they have, plus
 `Missing` only if some group gave `missing`. Fixed-size numbers of different types
 combine: integers to the wider integer type (a signed and an unsigned type to the
-smallest signed type that holds both; `UInt128` with a signed type is an error), floats
-to the wider float, and integers with floats to a float of at least `Float64`. An
-integer that `Float64` cannot hold exactly (some beyond 2^53) is an error, and any
-other mixture of types is an error that names two groups. Specifications are
-independent: one cannot read the result of another.
+smallest signed type that holds both; `UInt128` with a signed type is an error, unless a
+float is also present), floats to the wider float, and integers with floats to a float of
+at least `Float64`. An integer that `Float64` cannot hold exactly (some beyond 2^53) is
+an error, and any other mixture of types is an error that names two groups.
+Specifications are independent: one cannot read the result of another.
 
 The result starts with the group columns, taken from the first row of each group and
 keeping the element type of the table, followed by the specifications, in the order
@@ -101,7 +102,9 @@ for example `:x => (x -> maximum(x; init = 0))`.
 A specification `name = :col => f` with one column first asks [`grouped_reduce`](@ref)
 for a fast path (`length`, `sum` of integers, `minimum`, `maximum`, `first`, `last`
 and [`n_distinct`](@ref) have one), which gives the same value (`isequal`) and type as
-calling `f` on each group; otherwise `f` is called on each group's values.
+calling `f` on each group; otherwise `f` is called on each group's values. `mean`,
+`var`, `std`, `median` and `quantile` from Statistics work this way, with exact results
+(TableOps does not depend on Statistics).
 
 # Examples
 ```jldoctest

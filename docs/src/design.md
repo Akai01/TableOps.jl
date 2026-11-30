@@ -76,10 +76,10 @@ keyword.
 ### Statistics
 
 `mean`, `median`, `var`, `std` and `quantile` live in the Statistics standard
-library. TableOps does not depend on it: a package extension (`[weakdeps]`
-Statistics) adds the single-pass `grouped_reduce` methods for `mean`, `var` and
-`std` when the user loads Statistics. Without it, any function still works
-through the generic per-group path.
+library. TableOps does not depend on it, not even weakly: `summarize(:x => mean)`
+calls `Statistics.mean` on each group's values, so the result is exactly what
+Statistics gives, and the general path is fast enough (10^6 rows, 10^5 groups:
+about 12 ms) *(own choice)*.
 
 ### SQL to TableOps
 
@@ -193,7 +193,7 @@ A function always receives **whole columns**:
 | `[:revenue, :cost] => (r, c) -> r .- c` | a function of several columns |
 | `name = spec` | the result is called `name` (in `mutate`, `summarize`) |
 | `name = :other` | a copy of column `other` under a new name |
-| `name = vector` | a new column, if its length is the row count (`mutate`) |
+| `name = vector` | a new column, if its length is the row count (`mutate`); in a grouped table every value, a vector included, is used per group, so its length must be 1 or the group's row count |
 | `name = value` | any other value is a constant, repeated for every row (`mutate`) |
 | `name = t -> …` | a function of the (group's) sub-table |
 
@@ -364,8 +364,8 @@ Every verb has a documented, deterministic output order.
   *(own choice)*.
 - `summarize` on a table with no rows and no groups calls each function on the
   empty columns and returns one row; with groups it returns no rows. If a
-  function fails on empty input (such as `maximum`), the error names the column
-  and the group and suggests `init =`.
+  function fails on that empty input (such as `maximum`), the error names the
+  specification and its column and suggests `init =`.
 - No silent type conversions. Combining columns (`bind_rows`, `pivot_longer`,
   joins, `case_when`, `replace_missing`) follows one rule *(own choice)*:
   - integers combine to the wider integer type; a signed and an unsigned type
@@ -546,11 +546,13 @@ measurably reduces how much people explore their data.
   combine into one integer when the product of their cardinalities fits,
   otherwise into a hashed tuple of codes. A counting pass then orders the rows by
   group in O(n); only the distinct keys are sorted.
-- **Single-pass reductions.** `sum`, `length` (and `n()`), `minimum`,
-  `maximum`, `first`, `last` and `n_distinct` run in one pass over the rows into
-  per-group results; with Statistics loaded, so do `mean`, `var` and `std`
-  (Welford's method, through the extension). Any other function runs on a view
-  of each group. A new fast path is one method of `grouped_reduce`.
+- **Single-pass reductions.** `length` (and `n()`), `n_distinct`, `first` and
+  `last`, and for numbers `minimum`, `maximum` and the `sum` of `Bool` and
+  integers, run in one pass over the rows into per-group results. Any other
+  function of one column, a floating-point `sum`, `mean` or `var` included, is
+  called once per group on a view of that group's values, in a type-stable loop.
+  Either way the result is the value (`isequal`) and type of calling the function
+  on each group. A new fast path is one method of `grouped_reduce`.
 - **Gather once.** `where`, `slice_*` and joins build a row index first, then
   copy each column once; no verb iterates rows as `NamedTuple`s.
 - **Joins** are hash joins on the encoded keys, built on the smaller table.

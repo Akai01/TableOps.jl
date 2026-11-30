@@ -315,13 +315,14 @@ if any group has it), except that fixed-size numbers (`Int8`–`Int128`,
 `UInt8`–`UInt128`, `Float16`, `Float32`, `Float64`) of different types combine, within
 a group or across groups: integers to the wider integer type (a signed and an unsigned
 type to the smallest signed type that holds both; `UInt128` with a signed type is an
-error), floats to the wider float, and integers with floats to a float of at least
-`Float64`. An integer that `Float64` cannot hold exactly (some beyond 2^53) is an
-error, and any other mix of types (`Bool`, `BigInt`, `Rational`, `Complex`, a `String`)
-is an error that names two groups. If the element type of every group's
-result is `Missing`, the column is a `Vector{Missing}`. A grouped table with no rows has
-no groups: each specification then runs once on the empty columns, as on a table
-with no rows, and a replaced column keeps its type.
+error, unless a float is also present), floats to the wider float, and integers with
+floats to a float of at least `Float64`. An integer that `Float64` cannot hold exactly
+(some beyond 2^53) is an error, and any other mix of types (`Bool`, `BigInt`,
+`Rational`, `Complex`, a `String`) is an error. Across groups it names two groups; a mix
+inside one group names that group; on a table that is not grouped it names none. If the
+element type of every group's result is `Missing`, the column is a `Vector{Missing}`. A
+grouped table with no rows has no groups: each specification then runs once on the empty
+columns, as on a table with no rows, and a replaced column keeps its type.
 
 # Examples
 ```jldoctest
