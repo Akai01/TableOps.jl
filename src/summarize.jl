@@ -449,3 +449,83 @@ function grouped_reduce(::typeof(n_distinct), col::AbstractVector, gi::GroupInde
     codes, k = _codes(col)
     _gdistinct(codes, k, gi)
 end
+
+"""
+    tally(t, picks...; name = :n)
+    tally(picks...; name = :n)
+
+The number of rows for each key: a [`Table`](@ref) with the key columns picked by
+`picks`, then a column `name` of counts (`Int`). Groups are sorted by key as
+[`group_by`](@ref) sorts them: `missing` is one key and comes last, `NaN` is one key,
+and `-0.0` and `0.0` are one key, so `tally(t, :a)` has the same keys as `distinct(t, :a)`.
+`tally(t)` counts all the rows: one row, also for a table with no rows. `name` is a
+`Symbol` or a `String`; a `name` equal to a key column is an error, so counting by a
+column named `n` needs `name = :count`.
+
+On a grouped table, `tally(gt)` counts the rows of each group, and `tally(gt, picks...)`
+counts per group and pick (the group columns, then the picks). Without picks the result
+keeps the order of the grouping; with picks it is sorted by key, whatever the order of
+the grouping. The result is a plain `Table`, not grouped. A key whose element type has
+no order (`Complex`) is an error: group by all the key columns with `sort = false` and
+call `tally(gt)` with no picks. The second form returns a function of a table, for use
+with `|>`.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> t = Table(; g = ["b", "a", "b"], x = [1, 2, 3]);
+
+julia> r = tally(t, :g);
+
+julia> r.g, r.n
+(["a", "b"], [1, 2])
+
+julia> tally(t).n
+1-element Vector{Int64}:
+ 3
+
+julia> (t |> group_by(:g) |> tally(:x; name = :count)).count
+3-element Vector{Int64}:
+ 1
+ 1
+ 1
+```
+"""
+function tally(x, rest...; name = :n)
+    n = _tallyname(name)
+    _istable(x) && return _tally(_table(x, :tally), rest, n)
+    picks = _pickers(:tally, x, rest, "pickers such as tally(:a, :b)")
+    t -> _tally(_table(t, :tally), picks, n)
+end
+
+function tally(; name = :n)
+    n = _tallyname(name)
+    t -> _tally(_table(t, :tally), (), n)
+end
+
+_tallyname(name) = _isname(name) ? Symbol(name) :
+    _argerror(:tally, "name must be a column name", name,
+              "Write name = :n or name = \"n\".")
+
+_tally(t::Table, picks::Tuple, name::Symbol)::Table =
+    isempty(picks) ? _newtable([name], AbstractVector[[nrow(t)]]) :
+    _tallygroups(_group_by(t, picks, true, :tally), name)
+
+function _tally(gt::GroupedTable, picks::Tuple, name::Symbol)::Table
+    isempty(picks) && return _tallygroups(gt, name)
+    t = getfield(gt, :parent)
+    picked = _pickall(:tally, picks, t)
+    isempty(picked) && _nokeys(:tally)
+    keys = unique!(vcat(getfield(gt, :keys), picked))
+    _tallygroups(_group_by(t, (keys,), true, :tally), name)
+end
+
+function _tallygroups(gt::GroupedTable, name::Symbol)::Table
+    keys, gi, base = getfield(gt, :keys), getfield(gt, :index), getfield(gt, :parent)
+    name in keys && _argerror(:tally, "the count column has the name of a group column",
+        name, "Choose another name, for example name = :count.")
+    firsts = Int[gi.perm[gi.starts[g]] for g in 1:gi.ngroups]
+    cols = AbstractVector[_gather(_column(base, k, :tally), firsts) for k in keys]
+    _newtable(push!(copy(keys), name), push!(cols, diff(gi.starts)))
+end

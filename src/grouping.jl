@@ -205,14 +205,21 @@ struct GroupedTable{P<:AbstractTable} <: AbstractTable
     index::GroupIndex
 end
 
-_nokeys() = _argerror(:group_by, "no columns picked", Text("an empty selection"),
+_nokeys(verb::Symbol = :group_by) = _argerror(verb, "no columns picked",
+    Text("an empty selection"), verb === :tally ?
+    "Name at least one column, for example tally(t, :a); " *
+    "to count all rows write tally(t)." :
     "Name at least one column, for example group_by(t, :a); " *
     "to summarize the whole table leave out group_by.")
 
-_noorder(verb::Symbol, name::Symbol, col::AbstractVector) = _argerror(verb,
-    "a group key has no order", Text("$name with element type $(eltype(col))"),
-    "Groups are sorted by key, and isless cannot compare these values; " *
-    "use sort = false for the order of first appearance, or convert the column first.")
+_noorder(verb::Symbol, name::Symbol, col::AbstractVector, keys::Vector{Symbol}) =
+    _argerror(verb, "a group key has no order",
+        Text("$name with element type $(eltype(col))"),
+        "Groups are sorted by key, and isless cannot compare these values; use " *
+        (verb === :tally ?
+         "t |> group_by($(join(repr.(keys), ", ")); sort = false) |> tally" :
+         "sort = false") *
+        " for the order of first appearance, or convert the column first.")
 
 """
     group_by(t, picks...; sort = true)
@@ -258,21 +265,22 @@ end
 
 group_by(; sort = true) = (_checkflag(:group_by, :sort, sort); _nokeys())
 
-function _group_by(t::Table, picks::Tuple, sort::Bool)::GroupedTable{Table}
-    names = _pickall(:group_by, picks, t)
-    isempty(names) && _nokeys()
-    cols = AbstractVector[_column(t, n, :group_by) for n in names]
+function _group_by(t::Table, picks::Tuple, sort::Bool,
+                   verb::Symbol = :group_by)::GroupedTable{Table}
+    names = _pickall(verb, picks, t)
+    isempty(names) && _nokeys(verb)
+    cols = AbstractVector[_column(t, n, verb) for n in names]
     if sort
         for (n, c) in zip(names, cols)
-            _hasorder(c) || _noorder(:group_by, n, c)
+            _hasorder(c) || _noorder(verb, n, c, names)
         end
     end
     codes, k, _ = encode_keys(cols; sort)
     GroupedTable(t, names, GroupIndex(codes, k))
 end
 
-_group_by(gt::GroupedTable, picks::Tuple, sort::Bool) =
-    _group_by(getfield(gt, :parent), picks, sort)
+_group_by(gt::GroupedTable, picks::Tuple, sort::Bool, verb::Symbol = :group_by) =
+    _group_by(getfield(gt, :parent), picks, sort, verb)
 
 """
     ungroup(gt)

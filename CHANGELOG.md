@@ -43,6 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   function of one column is called once per group on a view of that group's values, so
   `mean`, `var`, `std`, `median` and `quantile` from Statistics work in `summarize`,
   with exact results, without TableOps depending on Statistics.
+- `tally`: the number of rows per key (`missing` is one key), sorted by key; `tally(t)`
+  counts all rows, and `tally(gt)` counts per group.
 - `select`, `rename`, `relocate` and `pull` accept a grouped table; `select`
   refuses to drop a group column and, like `rename`, follows a renamed one.
 - `slice_sample`: a reproducible random sample of rows; `rng` is required,

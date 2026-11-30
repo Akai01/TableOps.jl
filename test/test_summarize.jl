@@ -1103,3 +1103,161 @@ TableOps.grouped_reduce(::typeof(myvecs), col, gi) = [[g] for g in 1:gi.ngroups]
         "value in group g = \"a\"." * S1END
     @test summarize(Table(); n = t -> nrow(t)).n == [0]
 end
+
+@testset "tally" begin
+    r = tally(tg, :g)
+    @test r isa Table && r.g == ["a", "b"] && r.n == [2, 3] && names(r) == [:g, :n]
+    @test eltype(r.n) == Int && eltype(r.g) == String
+    @test tally(gx).g == ["a", "b"] && tally(gx).n == [2, 3] && tally(gx) isa Table
+    r = tally(gx, :x)
+    @test r.g == ["a", "a", "b", "b", "b"] && r.x == [2, 4, 1, 3, 5]
+    @test r.n == [1, 1, 1, 1, 1] && names(r) == [:g, :x, :n]
+    @test same_table(tally(gx, :g), tally(gx)) && same_table(tally(gx, :g, :g), tally(gx))
+    @test tally(group_by(tg, :g; sort = false)).g == ["b", "a"]
+    @test tally(group_by(tg, :g; sort = false)).n == [3, 2]
+    @test tally(tg).n == [5] && names(tally(tg)) == [:n] && tally(tg) isa Table
+    @test tally(Table(; x = Int[])).n == [0] && tally(Table()).n == [0]
+    @test tally(tg; name = :c).c == [5] && tally(tg; name = "c").c == [5]
+    @test tally(tg, :g; name = :count).count == [2, 3]
+    @test tally(tg, :g; name = "c").c == [2, 3]
+    @test tally(tg, startswith("g")).n == [2, 3] && tally(tg, "g").n == [2, 3]
+    @test tally(tg, [:g, :x]).n == [1, 1, 1, 1, 1]
+    r = tally(Table(; g = ["a", "b", "a"], n = [1, 2, 3]), :g; name = :count)
+    @test r.count == [2, 1] && names(r) == [:g, :count]
+    m = Table(; k = um(Int)[2, missing, 1, missing])
+    r = tally(m, :k)
+    @test isequal(r.k, [1, 2, missing]) && r.n == [1, 1, 2]
+    @test eltype(r.k) == Union{Missing,Int}
+    @test nrow(tally(m, :k)) == nrow(distinct(m, :k))
+    @test tally(Table(; k = [-0.0, 0.0]), :k).n == [2]
+    @test tally(Table(; k = [NaN, NaN, 1.0]), :k).n == [1, 2]
+    @test nrow(tally(Table(; a = Int[]), :a)) == 0
+    @test eltype(tally(Table(; a = Int[]), :a).a) == Int
+    @test eltype(tally(Table(; a = Int[]), :a).n) == Int
+    @test tally(Table(; a = [1]), :a).n == [1]
+    @test tally(Table(; a = [missing, missing]), :a).n == [2]
+    @test nrow(tally(group_by(Table(; g = Int[], x = Int[]), :g))) == 0
+    u = Table(; var"unit price" = [1.5, 2.5, 1.5], 名前 = ["x", "y", "x"])
+    @test tally(u, Symbol("unit price"), "名前").n == [2, 1]
+    @test tally(u, "名前").名前 == ["x", "y"]
+    @test same_table(tally(tg, :g), summarize(gx; n = :g => length))
+    @test same_table(check_forms_agree(tally, tg, :g), tally(tg, :g))
+    @test same_table(check_forms_agree(tally, tg, :g; name = :c), tally(tg, :g; name = :c))
+    @test same_table(tg |> tally(:g), tally(tg, :g))
+    @test same_table(tg |> tally(), tally(tg)) && same_table(tg |> tally(; name = :c),
+                                                             tally(tg; name = :c))
+    @test same_table(gx |> tally(:x), tally(gx, :x))
+    check_input_unchanged(x -> tally(x, :g), tg)
+    check_grouped_input_unchanged(g -> tally(g), gx)
+    check_grouped_input_unchanged(g -> tally(g, :x), gx)
+    check_concrete_eltypes(tally(tg, :g))
+    check_concrete_eltypes(tally(tg))
+    @test tally((g = [1, 1, 2],), :g).n == [2, 1]
+    @test tally((g = [1, 1, 2],)).n == [3]
+    @test msg(() -> tally(Table(; n = [1, 1]), :n)) ==
+        "tally: the count column has the name of a group column. Got :n. " *
+        "Choose another name, for example name = :count."
+    @test msg(() -> tally(gx; name = :g)) ==
+        "tally: the count column has the name of a group column. Got :g. " *
+        "Choose another name, for example name = :count."
+    @test msg(() -> tally(gx, :x; name = "x")) ==
+        "tally: the count column has the name of a group column. Got :x. " *
+        "Choose another name, for example name = :count."
+    @test msg(() -> tally(tg, :g; name = 1)) ==
+        "tally: name must be a column name. Got 1. Write name = :n or name = \"n\"."
+    @test msg(() -> tally(:g; name = 1)) == msg(() -> tally(tg, :g; name = 1))
+    @test msg(() -> tally(; name = 1)) == msg(() -> tally(tg, :g; name = 1))
+    @test msg(() -> tally(tg; name = 1)) == msg(() -> tally(tg, :g; name = 1))
+    @test msg(() -> tally(tg, :zz)) ==
+        "tally: column not found. Got :zz. Available columns: :g, :x."
+    @test msg(() -> tally(5)) ==
+        "tally: the first argument is neither a table nor a column picker. Got 5. " *
+        "Pass a table, or pickers such as tally(:a, :b) for the pipe form."
+    @test msg(() -> tally(tg, startswith("zz"))) ==
+        "tally: no columns picked. Got an empty selection. Name at least one column, " *
+        "for example tally(t, :a); to count all rows write tally(t)."
+    @test msg(() -> tally(Table(; c = [1 + 2im]), :c)) ==
+        "tally: a group key has no order. Got c with element type Complex{Int64}. " *
+        "Groups are sorted by key, and isless cannot compare these values; use " *
+        "t |> group_by(:c; sort = false) |> tally for the order of first appearance, " *
+        "or convert the column first."
+    @test msg(() -> tally(group_by(Table(; g = [1], c = [1 + 2im]), :g), :c)) ==
+        "tally: a group key has no order. Got c with element type Complex{Int64}. " *
+        "Groups are sorted by key, and isless cannot compare these values; use " *
+        "t |> group_by(:g, :c; sort = false) |> tally for the order of first " *
+        "appearance, or convert the column first."
+    @test msg(() -> tally(Table(; a = [1], c = [1 + 2im]), :a, :c)) ==
+        "tally: a group key has no order. Got c with element type Complex{Int64}. " *
+        "Groups are sorted by key, and isless cannot compare these values; use " *
+        "t |> group_by(:a, :c; sort = false) |> tally for the order of first " *
+        "appearance, or convert the column first."
+    @test msg(() -> tally(Table(; var"a b" = [1], c = [1 + 2im]), :c, "a b")) ==
+        "tally: a group key has no order. Got c with element type Complex{Int64}. " *
+        "Groups are sorted by key, and isless cannot compare these values; use " *
+        "t |> group_by(:c, Symbol(\"a b\"); sort = false) |> tally for the order of " *
+        "first appearance, or convert the column first."
+    @test msg(() -> tally(gx, startswith("zz"))) == msg(() -> tally(tg, startswith("zz")))
+    @test msg(() -> tally(startswith("zz"))(gx)) == msg(() -> tally(tg, startswith("zz")))
+    @test msg(() -> tally(tg, startswith("g"); name = :g)) ==
+        "tally: the count column has the name of a group column. Got :g. " *
+        "Choose another name, for example name = :count."
+    @test msg(() -> group_by(Table(; c = [1 + 2im]), :c)) ==
+        "group_by: a group key has no order. Got c with element type Complex{Int64}. " *
+        "Groups are sorted by key, and isless cannot compare these values; use " *
+        "sort = false for the order of first appearance, or convert the column first."
+    # regrouped tables; picks sort whatever the grouping
+    w = tally(where(gx, :x => each(>(2))))
+    @test w.g == ["a", "b"] && w.n == [1, 2] && w isa Table
+    w = tally(slice_head(gx; n = 1))
+    @test w.g == ["a", "b"] && w.n == [1, 1]
+    w = tally(slice_head(gx; n = 1), :x)
+    @test w.g == ["a", "b"] && w.x == [2, 1] && w.n == [1, 1]
+    sg = group_by(tg, :g; sort = false)
+    @test tally(sg).g == ["b", "a"] && tally(sg).n == [3, 2]
+    w = tally(sg, :x)
+    @test w.g == ["a", "a", "b", "b", "b"] && w.x == [2, 4, 1, 3, 5]
+    @test @inferred(TableOps._tally(tg, (:g,), :n)) isa Table
+    @test @inferred(TableOps._tally(gx, (:x,), :n)) isa Table
+    @test @inferred(TableOps._tally(tg, (), :n)) isa Table
+    ct = Table(; c = [1 + 2im, 3im, 1 + 2im])
+    @test tally(group_by(ct, :c; sort = false)).n == [2, 1]
+    @test tally(group_by(ct, :c; sort = false)).c == [1 + 2im, 3im]
+end
+
+@testset "tally on random tables" begin
+    rng = StableRNG(77)
+    for rep in 1:4
+        m = 150
+        dm = Table(; k1 = um(Int)[Base.rand(rng) < 0.1 ? missing : Base.rand(rng, 1:5)
+                                  for _ in 1:m],
+                     k2 = [Base.rand(rng, ("a", "b", "c")) for _ in 1:m],
+                     v = [Base.rand(rng, 1:3) for _ in 1:m])
+        for kk in ((:k1,), (:k2,), (:k1, :k2))
+            cnt = Dict{Any,Int}()
+            for i in 1:m
+                k = Tuple(getproperty(dm, c)[i] for c in kk)
+                cnt[k] = get(cnt, k, 0) + 1
+            end
+            skey(k) = Tuple(x === missing ? (1, 0) : (0, x) for x in k)
+            order = sort!(collect(keys(cnt)); by = skey)
+            r = tally(dm, kk...)
+            @test names(r) == [kk..., :n] && r.n == [cnt[k] for k in order]
+            for (j, c) in enumerate(kk)
+                @test isequal(getproperty(r, c), [k[j] for k in order])
+                @test eltype(getproperty(r, c)) == eltype(getproperty(dm, c))
+            end
+            @test sum(r.n) == m
+            @test same_table(r, tally(group_by(dm, kk...)))
+        end
+        r = tally(group_by(dm, :k2), :v)
+        cnt = Dict{Tuple{String,Int},Int}()
+        for i in 1:m
+            k = (dm.k2[i], dm.v[i])
+            cnt[k] = get(cnt, k, 0) + 1
+        end
+        order = sort!(collect(keys(cnt)))
+        @test r.k2 == [k[1] for k in order] && r.v == [k[2] for k in order]
+        @test r.n == [cnt[k] for k in order]
+        @test same_table(r, tally(dm, :k2, :v))
+    end
+end
