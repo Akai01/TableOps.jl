@@ -14,7 +14,7 @@ export select, rename, relocate, pull, mutate
 export where, arrange, desc, distinct
 export slice, slice_head, slice_tail, slice_min, slice_max, slice_sample
 export GroupedTable, group_by, ungroup
-export summarize, summarise, grouped_reduce
+export summarize, summarise, grouped_reduce, n_distinct
 
 include("errors.jl")
 include("table.jl")

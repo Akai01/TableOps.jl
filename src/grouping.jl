@@ -1,9 +1,10 @@
 """
     GroupIndex(codes, ngroups)
 
-Internal. `codes[i]` is the group of row `i`; `perm` lists the rows ordered by group,
-ascending within a group; group `g` is `perm[starts[g]:starts[g+1]-1]`. Built by a
-stable counting pass; a code outside `1:ngroups` is a `BoundsError`.
+Not exported; part of the `grouped_reduce` contract. `codes[i]` is the group of row
+`i`; `perm` lists the rows ordered by group, ascending within a group; group `g` is
+`perm[starts[g]:starts[g+1]-1]`. Built by a stable counting pass; a code outside
+`1:ngroups` is a `BoundsError`.
 """
 struct GroupIndex
     codes::Vector{Int}

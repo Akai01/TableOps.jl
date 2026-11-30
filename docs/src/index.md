@@ -63,5 +63,6 @@ GroupedTable
 group_by
 ungroup
 summarize
+n_distinct
 grouped_reduce
 ```

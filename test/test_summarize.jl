@@ -294,7 +294,7 @@ end
 myself(x) = sum(x)
 TableOps.grouped_reduce(::typeof(myself), col::AbstractVector{Int},
                         gi::TableOps.GroupIndex) = col
-const PROBE = Ref{Any}(nothing)
+const PROBE = isdefined(@__MODULE__, :PROBE) ? PROBE : Ref{Any}(nothing)
 myprobe(x) = sum(x)
 function TableOps.grouped_reduce(::typeof(myprobe), col::AbstractVector{Int},
                                  gi::TableOps.GroupIndex)
@@ -346,7 +346,8 @@ TableOps.grouped_reduce(::typeof(mynone), col::AbstractVector, gi::TableOps.Grou
     @test summarize(gx; s = :x => myany).s isa Vector{Int}
     @test summarize(gx; s = :x => myany).s == [1, 2]
     @test msg(() -> summarize(gx; s = :x => mymix)) ==
-        "summarize: a column mixes element types. Got s holds Int64 and Float64. " *
+        "summarize: a column mixes element types. Got s holds Int64 in group " *
+        "g = \"a\" and Float64 in group g = \"b\". " *
         "Give the column one element type, for example by converting the values."
     @test same_table(summarize(gx; s = :x => mysum2),
                      summarize(gx; s = :x => (x -> sum(x))))
@@ -483,4 +484,511 @@ end
         r = summarize(dm; s = :v => (v -> sum(v)), n = :v => (v -> length(v)))
         @test r.s == [sum(dm.v)] && r.n == [m]
     end
+end
+
+@testset "n_distinct" begin
+    @test n_distinct([1, 2, 1]) == 2 && n_distinct(Int[]) == 0 && n_distinct([5]) == 1
+    @test n_distinct([1, missing, missing]) == 2 && n_distinct([missing, missing]) == 1
+    @test n_distinct([NaN, NaN, 1.0]) == 2 && n_distinct([0.0, -0.0]) == 1
+    @test n_distinct([1, 1, 2], ["a", "a", "b"]) == 2
+    @test n_distinct([1, 1, 2], ["a", "b", "b"]) == 3
+    @test n_distinct(Int[], String[]) == 0
+    @test n_distinct(["a", "b", "a"]) == length(unique(["a", "b", "a"]))
+    @test n_distinct(view([1, 2, 1, 3], 2:4)) == 3
+    @test n_distinct(collect(skipmissing([1, missing, 1, 2]))) == 2
+    @test n_distinct([1 + 2im, 1 + 2im]) == 1
+    @test n_distinct(Any[1, 1.0, "a"]) == 2
+    @test n_distinct([1, missing], [missing, 1]) == 2
+    @test n_distinct(n_distinct([1, 2]):n_distinct([1, 2, 3])) == 2
+    t = Table(; k = um(Int)[1, missing, 1, missing, 2])
+    @test n_distinct(t.k) == nrow(distinct(t, :k)) == 3
+    @test @inferred(n_distinct([1, 2, 1])) === 2
+    @test msg(() -> n_distinct()) ==
+        "n_distinct: needs at least one column. Got no arguments. " *
+        "Write n_distinct(x) or n_distinct(x, y)."
+    @test msg(() -> n_distinct(1)) ==
+        "n_distinct: arguments must be vectors. Got 1. Pass columns; to skip missing " *
+        "values write n_distinct(collect(skipmissing(x)))."
+    @test msg(() -> n_distinct([1, 2, 3], [1, 2])) ==
+        "n_distinct: columns have different lengths. Got 3 and 2 rows. " *
+        "Pass vectors of the same length."
+    @test msg(() -> n_distinct([1], 2)) == msg(() -> n_distinct(2))
+    @test msg(() -> n_distinct("ab")) ==
+        "n_distinct: arguments must be vectors. Got \"ab\". Pass columns; to skip " *
+        "missing values write n_distinct(collect(skipmissing(x)))."
+end
+
+# the generic path: f on each group's values, in row order
+function generic(f, col, gi)
+    [f(col[gi.perm[gi.starts[g]:gi.starts[g + 1] - 1]]) for g in 1:gi.ngroups]
+end
+
+function check_reduce(f, col, gi)
+    fast = grouped_reduce(f, col, gi)
+    @test fast !== nothing && length(fast) == gi.ngroups
+    fast === nothing && return fast
+    for (a, b) in zip(fast, generic(f, col, gi))
+        @test typeof(a) === typeof(b)
+        @test isequal(a, b)
+    end
+    fast
+end
+
+mym(x) = sum(x)
+TableOps.grouped_reduce(::typeof(mym), col, gi) = [10 * g for g in 1:gi.ngroups]
+
+@testset "grouped_reduce fast paths: hand cases" begin
+    gi = TableOps.GroupIndex([2, 1, 2, 1, 2], 2)
+    x = [1, 2, 3, 4, 5]
+    @test grouped_reduce(sum, x, gi) == [6, 9] && grouped_reduce(sum, x, gi) isa Vector{Int}
+    @test grouped_reduce(length, x, gi) == [2, 3]
+    @test grouped_reduce(length, x, gi) isa Vector{Int}
+    @test grouped_reduce(minimum, x, gi) == [2, 1]
+    @test grouped_reduce(maximum, x, gi) == [4, 5]
+    @test grouped_reduce(first, x, gi) == [2, 1] && grouped_reduce(last, x, gi) == [4, 5]
+    @test grouped_reduce(n_distinct, [1, 1, 2, 1, 2], gi) == [1, 2]
+    @test grouped_reduce(n_distinct, [1, 1, 2, 1, 2], gi) isa Vector{Int}
+    @test grouped_reduce(n_distinct, ["a", "a", "b", "a", "b"], gi) == [1, 2]
+    @test grouped_reduce(first, ["a", "b", "c", "d", "e"], gi) == ["b", "a"]
+    @test grouped_reduce(first, ["a", "b", "c", "d", "e"], gi) isa Vector{String}
+    @test grouped_reduce(length, um(Int)[1, missing, 3, 4, missing], gi) == [2, 3]
+    s8 = grouped_reduce(sum, Int8[100, 100, 100, 1, 1], gi)
+    @test s8 == [101, 201] && eltype(s8) == typeof(sum(Int8[]))
+    @test grouped_reduce(sum, [true, true, false, true, true], gi) == [2, 2]
+    @test grouped_reduce(sum, [true, true, false, true, true], gi) isa Vector{Int}
+    @test grouped_reduce(sum, UInt8[200, 200, 200, 100, 100], gi) == UInt[300, 500]
+    @test grouped_reduce(sum, UInt8[200, 200, 200, 100, 100], gi) isa Vector{UInt}
+    w = grouped_reduce(sum, [typemax(Int), 1, 1, 1, 1], gi)
+    @test w[2] == sum([typemax(Int), 1, 1]) && w[2] == typemin(Int) + 1
+    @test isequal(grouped_reduce(sum, um(Int)[1, missing, 3, 4, 5], gi), [missing, 9])
+    @test grouped_reduce(sum, um(Int)[1, missing, 3, 4, 5], gi) isa
+          Vector{Union{Missing,Int}}
+    @test grouped_reduce(sum, um(Int)[1, 2, 3, 4, 5], gi) isa Vector{Union{Missing,Int}}
+    @test isequal(grouped_reduce(maximum, um(Float64)[1, NaN, 3, 4, missing], gi),
+                  [NaN, missing])
+    mn = grouped_reduce(minimum, [0.0, -0.0, 0.0, 0.0, 0.0], gi)
+    @test isequal(mn, [-0.0, 0.0]) && signbit(mn[1]) && !signbit(mn[2])
+    mx = grouped_reduce(maximum, [0.0, -0.0, 0.0, 0.0, 0.0], gi)
+    @test isequal(mx, [0.0, 0.0])
+    @test grouped_reduce(maximum, [true, false, false, false, true], gi) == [false, true]
+    @test grouped_reduce(maximum, UInt8[1, 200, 3, 4, 5], gi) isa Vector{UInt8}
+    # no fast path: the generic path computes the value
+    @test grouped_reduce(sum, [1.0, 2.0, 3.0, 4.0, 5.0], gi) === nothing
+    @test grouped_reduce(sum, Float32[1, 2, 3, 4, 5], gi) === nothing
+    @test grouped_reduce(sum, um(Float64)[1, 2, 3, 4, 5], gi) === nothing
+    @test grouped_reduce(maximum, ["a", "b", "c", "d", "e"], gi) === nothing
+    @test grouped_reduce(sum, Any[1, 2, 3, 4, 5], gi) === nothing
+    @test grouped_reduce(first, Any[1, 2, 3, 4, 5], gi) === nothing
+    @test grouped_reduce(last, Any[1, 2, 3, 4, 5], gi) === nothing
+    @test grouped_reduce(sum, [1 + 2im, 3 + 4im, 1 + 0im, 1 + 0im, 1 + 0im], gi) === nothing
+    @test grouped_reduce(sum, [missing, missing, missing, missing, missing], gi) === nothing
+    @test grouped_reduce(minimum, [missing, missing, missing, missing, missing], gi) ===
+          nothing
+    # a column that may hold missing keeps its fast path
+    @test grouped_reduce(first, um(Int)[1, missing, 3, 4, 5], gi) isa
+          Vector{Union{Missing,Int}}
+    @test isequal(grouped_reduce(first, um(Int)[1, missing, 3, 4, 5], gi), [missing, 1])
+    @test isequal(grouped_reduce(last, um(Int)[1, missing, 3, 4, 5], gi), [4, 5])
+    @test grouped_reduce(first, Union{Missing,Int,String}[1, 2, 3, 4, 5], gi) === nothing
+    @test grouped_reduce(first, Union{Int,String}[1, 2, 3, 4, 5], gi) === nothing
+    # no groups: typed and empty; no rows: sum is 0
+    g0 = TableOps.GroupIndex(Int[], 0)
+    @test grouped_reduce(sum, Int[], g0) isa Vector{Int}
+    @test isempty(grouped_reduce(sum, Int[], g0))
+    @test grouped_reduce(sum, um(Int)[], g0) isa Vector{Union{Missing,Int}}
+    @test grouped_reduce(sum, Float64[], g0) === nothing
+    @test grouped_reduce(length, Int[], g0) isa Vector{Int}
+    @test grouped_reduce(maximum, Int[], g0) isa Vector{Int}
+    @test grouped_reduce(first, String[], g0) isa Vector{String}
+    @test grouped_reduce(n_distinct, String[], g0) isa Vector{Int}
+    w0 = TableOps._wholeindex(0)
+    @test grouped_reduce(sum, Int[], w0) == [0] && grouped_reduce(length, Int[], w0) == [0]
+    @test grouped_reduce(sum, um(Int)[], w0) == [0]
+    @test grouped_reduce(n_distinct, Int[], w0) == [0]
+    @test grouped_reduce(maximum, Int[], w0) === nothing
+    @test grouped_reduce(minimum, Int[], w0) === nothing
+    @test grouped_reduce(first, Int[], w0) === nothing
+    @test grouped_reduce(last, Int[], w0) === nothing
+    # the result type is typeof(sum(T[]))
+    for T in (Bool, Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64)
+        col = T === Bool ? [true, false] : T[1, 2]
+        r = grouped_reduce(sum, col, TableOps.GroupIndex([1, 1], 1))
+        @test eltype(r) == typeof(sum(T[])) && r == [sum(col)]
+        @test typeof(r[1]) === typeof(sum(col))
+    end
+    # an untyped user method is used and not ambiguous
+    @test grouped_reduce(mym, ["a"], gi) == [10, 20]
+    @test summarize(gx; s = :x => mym).s == [10, 20]
+    @test summarize(gx; s = :x => (x -> mym(x))).s == [6, 9]
+    @test grouped_reduce(x -> x, [1], gi) === nothing
+    # inner functions are type stable
+    @test @inferred(TableOps._gsum([1, 2, 3, 4, 5], gi, Int)) isa Vector{Int}
+    @test @inferred(TableOps._gsum(um(Int)[1, 2, 3, 4, 5], gi, Int)) isa
+          Vector{Union{Missing,Int}}
+    @test @inferred(TableOps._gfold(max, [1.0, 2.0, 3.0, 4.0, 5.0], gi)) isa Vector{Float64}
+    @test @inferred(TableOps._gfold(min, um(Float64)[1, 2, 3, 4, 5], gi)) isa
+          Vector{Union{Missing,Float64}}
+    @test @inferred(TableOps._gdistinct([1, 1, 2, 1, 2], 2, gi)) isa Vector{Int}
+    @test @inferred(grouped_reduce(sum, x, gi)) isa Vector{Int}
+    @test @inferred(grouped_reduce(sum, Int8[1, 2, 3, 4, 5], gi)) isa Vector{Int}
+    @test @inferred(grouped_reduce(length, x, gi)) isa Vector{Int}
+    @test @inferred(grouped_reduce(n_distinct, x, gi)) isa Vector{Int}
+end
+
+@testset "grouped_reduce fast paths: summarize" begin
+    r = summarize(gx; s = :x => sum, l = :x => length, a = :x => minimum,
+                  b = :x => maximum, f = :x => first, e = :x => last,
+                  n = :x => n_distinct)
+    @test r.s == [6, 9] && r.l == [2, 3] && r.a == [2, 1] && r.b == [4, 5]
+    @test r.f == [2, 1] && r.e == [4, 5] && r.n == [2, 3]
+    @test same_table(r, summarize(gx; s = :x => (x -> sum(x)), l = :x => (x -> length(x)),
+        a = :x => (x -> minimum(x)), b = :x => (x -> maximum(x)),
+        f = :x => (x -> first(x)), e = :x => (x -> last(x)),
+        n = :x => (x -> n_distinct(x))))
+    gmx = group_by(Table(; g = [1, 1, 2], x = um(Int)[1, 2, 3]), :g)
+    @test eltype(summarize(gmx; s = :x => sum).s) == Int
+    @test eltype(summarize(gmx; s = :x => (x -> sum(x))).s) == Int
+    @test summarize(gmx; s = :x => first).s isa Vector{Int}
+    gmm = group_by(Table(; g = [1, 1, 2], x = um(Int)[1, missing, 3]), :g)
+    r = summarize(gmm; s = :x => sum)
+    @test isequal(r.s, [missing, 3]) && eltype(r.s) == Union{Missing,Int}
+    @test same_table(r, summarize(gmm; s = :x => (x -> sum(x))))
+    @test same_table(summarize(gmm; s = :x => maximum),
+                     summarize(gmm; s = :x => (x -> maximum(x))))
+    @test summarize(group_by(Table(; a = Int[], x = um(Int)[]), :a); s = :x => sum).s isa
+          Vector{Int}
+    z0 = group_by(Table(; a = Int[], x = Int[]), :a)
+    @test summarize(z0; s = :x => sum).s isa Vector{Int}
+    @test summarize(z0; s = :x => maximum).s isa Vector{Int}
+    @test summarize(z0; s = :x => (x -> sum(x))).s isa Vector{Missing}
+    # the table with no rows is one group of no rows
+    e0 = Table(; x = Int[])
+    r = summarize(e0; s = :x => sum, n = :x => length, d = :x => n_distinct)
+    @test r.s == [0] && r.n == [0] && r.d == [0] && r.s isa Vector{Int}
+    @test same_table(r, summarize(e0; s = :x => (x -> sum(x)), n = :x => (x -> length(x)),
+                                  d = :x => (x -> n_distinct(x))))
+    @test summarize(Table(; x = um(Int)[]); s = :x => sum).s == [0]
+    S4 = "summarize: a function failed on a table with no rows. Got m on x. Reducers " *
+        "such as maximum take an initial value, for example " *
+        ":x => (x -> maximum(x; init = 0)); or make sure the table has rows."
+    for f in (maximum, minimum, first, last)
+        @test msg(() -> summarize(e0; m = :x => f)) == S4
+    end
+    @test summarize(e0; s = :x => mynone).s == [0]
+    # a column in a vector is the same spec
+    @test summarize(gx; s = [:x] => sum).s == [6, 9]
+    # missing is one value of n_distinct
+    gn = group_by(Table(; g = [1, 1, 1, 2], x = um(Int)[missing, 1, missing, 2]), :g)
+    @test summarize(gn; n = :x => n_distinct).n == [2, 1]
+    # the sum of no values has the type the generic path gives
+    for T in (Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64, Bool),
+        U in (T, Union{Missing,T})
+        t0 = Table(; x = U[])
+        @test same_table(summarize(t0; s = :x => sum),
+                         summarize(t0; s = :x => (x -> sum(x))))
+        @test summarize(t0; s = :x => sum).s == [0]
+    end
+    @test grouped_reduce(sum, Int8[], TableOps._wholeindex(0)) == [0]
+    @test grouped_reduce(sum, um(Int8)[], TableOps._wholeindex(0)) === nothing
+    @test grouped_reduce(sum, um(Int8)[], TableOps.GroupIndex(Int[], 0)) isa
+          Vector{Union{Missing,Int}}
+    # a union of integer types has no fast path
+    gu = TableOps.GroupIndex([2, 1, 2, 1, 2], 2)
+    ui = Union{Int8,UInt8}[Int8(1), UInt8(2), Int8(3), UInt8(4), Int8(5)]
+    umi = Union{Missing,Int8,UInt8}[Int8(1), UInt8(2), missing, UInt8(4), Int8(5)]
+    for f in (sum, minimum, maximum)
+        @test grouped_reduce(f, ui, gu) === nothing
+        @test grouped_reduce(f, umi, gu) === nothing
+    end
+    gmix = group_by(Table(; g = [1, 2, 1], x = ui[1:3]), :g)
+    for f in (sum, minimum, maximum)
+        @test msg(() -> summarize(gmix; s = :x => f)) ==
+            msg(() -> summarize(gmix; s = :x => (x -> f(x))))
+        @test msg(() -> summarize(gmix; s = :x => f)) !== nothing
+    end
+    # Bool columns
+    gb = group_by(Table(; g = [1, 1, 2], b = [true, false, true]), :g)
+    r = summarize(gb; s = :b => sum, a = :b => maximum, f = :b => first)
+    @test r.s == [1, 1] && r.a == [true, true] && r.f == [true, true]
+    @test r.s isa Vector{Int} && r.a isa Vector{Bool} && r.f isa Vector{Bool}
+    @test same_table(summarize(gb; s = :b => sum),
+                     summarize(gb; s = :b => (x -> sum(x))))
+    # values that are not single: the generic path's error
+    gv = group_by(Table(; g = [1, 2], x = [[1], [2]]), :g)
+    for f in (first, last)
+        @test msg(() -> summarize(gv; s = :x => f)) ==
+            msg(() -> summarize(gv; s = :x => (x -> f(x))))
+    end
+    @test msg(() -> summarize(gv; s = :x => first)) ==
+        "summarize: a result must be a single value per group. Got s gave a vector of 1 " *
+        "value in group g = 1." * S1END
+    gt2 = group_by(Table(; g = [1, 2], x = [(1, 2), (3, 4)]), :g)
+    @test msg(() -> summarize(gt2; s = :x => first)) ==
+        "summarize: a result must be a single value per group. Got s gave a value of " *
+        "type Tuple{Int64, Int64} in group g = 1." * S1END
+    @test msg(() -> summarize(gt2; s = :x => first)) ==
+        msg(() -> summarize(gt2; s = :x => (x -> first(x))))
+    gn0 = group_by(Table(; g = [1, 2], x = Vector{Nothing}([nothing, nothing])), :g)
+    @test msg(() -> summarize(gn0; s = :x => first)) ==
+        "summarize: a function returned nothing for s. Got nothing. " *
+        "Return a value; use missing for an absent one."
+    @test msg(() -> summarize(gn0; s = :x => first)) ==
+        msg(() -> summarize(gn0; s = :x => (x -> first(x))))
+    # the group named is the first with a value
+    gvm = group_by(Table(; g = [1, 2], x = Union{Missing,Vector{Int}}[missing, [2]]), :g)
+    @test msg(() -> summarize(gvm; s = :x => first)) ==
+        "summarize: a result must be a single value per group. Got s gave a vector of 1 " *
+        "value in group g = 2." * S1END
+    @test msg(() -> summarize(gvm; s = :x => first)) ==
+        msg(() -> summarize(gvm; s = :x => (x -> first(x))))
+    # ungrouped: the same rule, no group in the message
+    @test msg(() -> summarize(Table(; x = [[1]]); s = :x => first)) ==
+        "summarize: a result must be a single value per group. Got s gave a vector of 1 " *
+        "value." * S1END
+end
+
+@testset "grouped_reduce fast paths: random tables against the generic path" begin
+    rng = StableRNG(17)
+    n = 1000
+    codes = [Base.rand(rng, 1:25) for _ in 1:n]
+    gi = TableOps.GroupIndex(codes, 25)
+    cols = Dict(
+        :int => [Base.rand(rng, -9:9) for _ in 1:n],
+        :big => [Base.rand(rng, (typemax(Int) - 3, typemin(Int) + 2, 7)) for _ in 1:n],
+        :i8 => Int8[Base.rand(rng, -128:127) for _ in 1:n],
+        :u8 => UInt8[Base.rand(rng, 0:255) for _ in 1:n],
+        :u64 => UInt64[Base.rand(rng, (typemax(UInt64), UInt64(3))) for _ in 1:n],
+        :bool => [Base.rand(rng) < 0.5 for _ in 1:n],
+        :mint => um(Int)[Base.rand(rng) < 0.05 ? missing : Base.rand(rng, 1:9)
+                         for _ in 1:n],
+        :mi8 => um(Int8)[Base.rand(rng) < 0.003 ? missing : Base.rand(rng, -100:100)
+                         for _ in 1:n],
+        :mu8 => um(UInt8)[Base.rand(rng) < 0.003 ? missing : Base.rand(rng, 0:255)
+                          for _ in 1:n],
+        :mbool => um(Bool)[Base.rand(rng) < 0.003 ? missing : Base.rand(rng) < 0.5
+                           for _ in 1:n],
+        :f => [Base.rand(rng) for _ in 1:n],
+        :f32 => Float32[Base.rand(rng) for _ in 1:n],
+        :mf => um(Float64)[Base.rand(rng) < 0.02 ? missing : Base.rand(rng)
+                           for _ in 1:n],
+        :pool => um(Float64)[[-0.0, 0.0, 1.0, NaN, Inf, -Inf, missing][Base.rand(rng, 1:7)]
+                             for _ in 1:n],
+        :s => [string(Base.rand(rng, 1:30)) for _ in 1:n])
+    for (k, c) in cols, f in (length, first, last, n_distinct)
+        check_reduce(f, c, gi)
+    end
+    for k in (:int, :big, :i8, :u8, :u64, :bool, :mint, :mi8, :mu8, :mbool, :f, :f32,
+              :mf, :pool)
+        check_reduce(minimum, cols[k], gi)
+        check_reduce(maximum, cols[k], gi)
+    end
+    for k in (:int, :big, :i8, :u8, :u64, :bool, :mint, :mi8, :mu8, :mbool)
+        check_reduce(sum, cols[k], gi)
+    end
+    for k in (:f, :f32, :mf, :pool)
+        @test grouped_reduce(sum, cols[k], gi) === nothing
+    end
+    # the same as the lambda spelling
+    d = Table(; g = codes, a = cols[:int], b = cols[:mf], c = cols[:s], f = cols[:f],
+                p = cols[:pool], h = cols[:f32], m = cols[:mint])
+    gd = group_by(d, :g)
+    fast = summarize(gd; s = :a => sum, mx = :b => maximum, n = :c => n_distinct,
+                     fi = :c => first, fs = :f => sum, pm = :p => minimum,
+                     ps = :p => sum, hs = :h => sum, ms = :m => sum, ml = :m => last,
+                     fl = :f => length)
+    slow = summarize(gd; s = :a => (x -> sum(x)), mx = :b => (x -> maximum(x)),
+                     n = :c => (x -> n_distinct(x)), fi = :c => (x -> first(x)),
+                     fs = :f => (x -> sum(x)), pm = :p => (x -> minimum(x)),
+                     ps = :p => (x -> sum(x)), hs = :h => (x -> sum(x)),
+                     ms = :m => (x -> sum(x)), ml = :m => (x -> last(x)),
+                     fl = :f => (x -> length(x)))
+    @test same_table(fast, slow)
+    @test fast.fs == [sum(view(d.f[codes .== k], :)) for k in fast.g]
+    # a loop and a Dict as reference
+    ref = Dict{Int,Int}()
+    for i in 1:n
+        ref[codes[i]] = get(ref, codes[i], 0) + cols[:int][i]
+    end
+    @test fast.s == [ref[k] for k in fast.g]
+    cnt = Dict{Int,Int}()
+    for k in codes
+        cnt[k] = get(cnt, k, 0) + 1
+    end
+    @test fast.fl == [cnt[k] for k in fast.g]
+    seen = Dict{Int,Set{String}}()
+    for i in 1:n
+        push!(get!(seen, codes[i], Set{String}()), cols[:s][i])
+    end
+    @test fast.n == [length(seen[k]) for k in fast.g]
+    # the whole table is one group
+    @test same_table(summarize(d; s = :a => sum, mx = :b => maximum, n = :c => n_distinct),
+                     summarize(d; s = :a => (x -> sum(x)), mx = :b => (x -> maximum(x)),
+                               n = :c => (x -> n_distinct(x))))
+end
+
+# NaN with another sign or payload, in a large group
+function nanmix(::Type{T}, codes, rng, miss) where {T}
+    x = Union{Missing,T}[Base.rand(rng, T) for _ in codes]
+    bits = T === Float64 ? (0xfff8000000000000, 0x7ff8000000000001) :
+           (0xffc00000, 0x7fc00001)
+    neg, pay = reinterpret(T, bits[1]), reinterpret(T, bits[2])
+    g1, g2 = findall(==(1), codes), findall(==(2), codes)
+    x[g1[1]], x[g1[2]], x[g1[3]] = T(NaN), neg, pay
+    miss && (x[g1[4]] = missing)
+    x[g2[1]], x[g2[2]] = pay, neg
+    miss ? x : T[v for v in x]
+end
+
+@testset "grouped_reduce fast paths: large groups" begin
+    rng = StableRNG(23)
+    n = 12000
+    codes = [Base.rand(rng, 1:3) for _ in 1:n]
+    gi = TableOps.GroupIndex(codes, 3)
+    @test all(g -> 2000 < gi.starts[g + 1] - gi.starts[g] < 5000, 1:3)
+    g1 = findall(==(1), codes)
+    mi8 = um(Int8)[Base.rand(rng, -100:100) for _ in 1:n]
+    mi8[g1[1]] = missing
+    cols = Dict(
+        :f => [Base.rand(rng) for _ in 1:n],
+        :f32 => Float32[Base.rand(rng) for _ in 1:n],
+        :pool => um(Float64)[[-0.0, 0.0, 1.0, NaN, Inf, -Inf, missing][Base.rand(rng, 1:7)]
+                             for _ in 1:n],
+        :nanm => nanmix(Float64, codes, rng, true),
+        :nan => nanmix(Float64, codes, rng, false),
+        :nanm32 => nanmix(Float32, codes, rng, true),
+        :nan32 => nanmix(Float32, codes, rng, false))
+    for (k, c) in cols, f in (minimum, maximum)
+        check_reduce(f, c, gi)
+    end
+    check_reduce(sum, mi8, gi)
+    check_reduce(sum, UInt64[Base.rand(rng, (typemax(UInt64), UInt64(3))) for _ in 1:n], gi)
+    @test isequal(grouped_reduce(sum, mi8, gi)[1], missing)
+    @test isequal(grouped_reduce(maximum, cols[:nanm], gi)[1], missing)
+    @test isequal(grouped_reduce(maximum, cols[:nan], gi)[1], NaN)
+    @test isequal(grouped_reduce(minimum, cols[:nan], gi)[2], NaN)
+end
+
+@testset "grouped_reduce fast paths: one-element groups" begin
+    gi = TableOps.GroupIndex([1, 2, 2], 2)
+    for col in (Int8[1, 2, 3], um(Int8)[missing, 2, 3], um(Int8)[1, missing, 3],
+                um(Int8)[1, 2, missing], UInt8[250, 1, 2], [true, false, true],
+                um(Bool)[missing, true, false], um(Bool)[true, missing, false])
+        for f in (sum, minimum, first)
+            check_reduce(f, col, gi)
+        end
+    end
+    @test isequal(grouped_reduce(sum, um(Int8)[missing, 2, 3], gi), [missing, 5])
+    @test isequal(grouped_reduce(minimum, um(Int8)[missing, 2, 3], gi), [missing, 2])
+end
+
+@testset "one input column: the typed loop" begin
+    # f runs once per group, also when the type changes
+    calls = Int[]
+    r = summarize(gx; s = :x => (x -> (push!(calls, length(x)); sum(x) / length(x))))
+    @test calls == [2, 3] && r.s == [3.0, 3.0] && r.s isa Vector{Float64}
+    empty!(calls)
+    r = summarize(gx; s = :x => (x -> (push!(calls, length(x)); sum(x) > 6 ? 1 : missing)))
+    @test calls == [2, 3] && isequal(r.s, [missing, 1])
+    @test r.s isa Vector{Union{Missing,Int}}
+    empty!(calls)
+    r = summarize(gx; s = :x => (x -> (push!(calls, length(x));
+                                       length(x) == 2 ? missing : 1.5)))
+    @test calls == [2, 3] && isequal(r.s, [missing, 1.5])
+    # a later group gives something that is not a single value
+    @test msg(() -> summarize(gx; s = :x => (x -> sum(x) > 6 ? [1] : 1))) ==
+        "summarize: a result must be a single value per group. Got s gave a vector of 1 " *
+        "value in group g = \"b\"." * S1END
+    @test msg(() -> summarize(gx; s = :x => (x -> sum(x) > 6 ? nothing : 1))) ==
+        "summarize: a function returned nothing for s. Got nothing. " *
+        "Return a value; use missing for an absent one."
+    @test msg(() -> summarize(gx; s = :x => (x -> sum(x) > 6 ? (1, 2) : 1))) ==
+        "summarize: a result must be a single value per group. Got s gave a value of " *
+        "type Tuple{Int64, Int64} in group g = \"b\"." * S1END
+    @test msg(() -> summarize(gx; s = :x => (x -> sum(x) > 6 ? 1.5 : 1))) ==
+        "summarize: a column mixes element types. Got s holds Int64 in group " *
+        "g = \"a\" and Float64 in group g = \"b\". " *
+        "Give the column one element type, for example by converting the values."
+    # the type changes in the middle
+    g3 = group_by(Table(; g = [1, 2, 2, 3], x = [1, 2, 3, 4]), :g)
+    r = summarize(g3; s = :x => (x -> length(x) == 2 ? missing : sum(x)))
+    @test isequal(r.s, [1, missing, 4]) && r.s isa Vector{Union{Missing,Int}}
+    @test msg(() -> summarize(g3; s = :x => (x -> length(x) == 1 ? 1 : "a"))) ==
+        "summarize: a column mixes element types. Got s holds Int64 in group g = 1 and " *
+        "String in group g = 2. " *
+        "Give the column one element type, for example by converting the values."
+    # the function's errors pass through unchanged, in any group
+    @test_throws ErrorException summarize(g3; s = :x => (x -> length(x) == 2 ?
+                                                              error("boom") : 1))
+    # bit-identical to sum on the group's values
+    rng = StableRNG(5)
+    n = 500
+    codes = [Base.rand(rng, 1:40) for _ in 1:n]
+    d = Table(; g = codes, x = [Base.rand(rng) * 10.0^Base.rand(rng, -8:8) for _ in 1:n])
+    gd = group_by(d, :g)
+    r = summarize(gd; s = :x => sum, a = :x => (x -> sum(x)))
+    @test r.s == r.a && r.s isa Vector{Float64}
+    for (j, k) in enumerate(r.g)
+        v = [d.x[i] for i in 1:n if codes[i] == k]
+        @test r.s[j] === sum(view(v, 1:length(v)))
+    end
+    # inner loop is type stable
+    col = [1.0, 2.0, 3.0, 4.0, 5.0]
+    gi = TableOps.GroupIndex([1, 1, 2, 2, 2], 2)
+    out = Vector{Float64}(undef, 2)
+    out[1] = sum(view(col, 1:2))
+    @test @inferred(TableOps._fill1!(sum, col, gi, out, Ref{Any}(nothing))) == 3
+    @test out == [3.0, 12.0]
+    bad = Ref{Any}(nothing)
+    @test TableOps._fill1!(x -> length(x) == 2 ? 1.0 : "a", col, gi, out, bad) == 2
+    @test bad[] == "a"
+end
+
+mynonvec(x) = sum(x)
+TableOps.grouped_reduce(::typeof(mynonvec), col, gi) = 5
+mytuple(x) = sum(x)
+TableOps.grouped_reduce(::typeof(mytuple), col, gi) = (1, 2)
+mybool(x) = sum(x)
+TableOps.grouped_reduce(::typeof(mybool), col, gi) = [g == 1 for g in 1:gi.ngroups]
+myboolm(x) = sum(x)
+TableOps.grouped_reduce(::typeof(myboolm), col, gi) =
+    um(Bool)[g == 1 ? missing : true for g in 1:gi.ngroups]
+myboolnm(x) = sum(x)
+TableOps.grouped_reduce(::typeof(myboolnm), col, gi) =
+    um(Bool)[g == 1 for g in 1:gi.ngroups]
+myerr(x) = sum(x)
+TableOps.grouped_reduce(::typeof(myerr), col, gi) = error("boom")
+myargerr(x) = sum(x)
+TableOps.grouped_reduce(::typeof(myargerr), col, gi) = throw(ArgumentError("custom"))
+myvecs(x) = sum(x)
+TableOps.grouped_reduce(::typeof(myvecs), col, gi) = [[g] for g in 1:gi.ngroups]
+
+@testset "grouped_reduce methods: results of a user method" begin
+    @test msg(() -> summarize(gx; s = :x => mynonvec)) ==
+        "summarize: grouped_reduce returned something that is not a vector. " *
+        "Got s gave a value of type Int64. Return a vector with one value per group, " *
+        "or return nothing for no fast path."
+    @test msg(() -> summarize(tg; s = :x => mytuple)) ==
+        "summarize: grouped_reduce returned something that is not a vector. " *
+        "Got s gave a value of type Tuple{Int64, Int64}. Return a vector with one value " *
+        "per group, or return nothing for no fast path."
+    r = summarize(gx; s = :x => mybool)
+    @test r.s == [true, false] && r.s isa Vector{Bool}
+    r = summarize(gx; s = :x => myboolm)
+    @test isequal(r.s, [missing, true]) && r.s isa Vector{Union{Missing,Bool}}
+    r = summarize(gx; s = :x => myboolnm)
+    @test r.s == [true, false] && r.s isa Vector{Bool}
+    @test same_table(summarize(gx; s = :x => mybool),
+                     summarize(gx; s = :x => (x -> sum(x) < 7)))
+    @test same_table(summarize(gx; s = :x => myboolm),
+                     summarize(gx; s = :x => (x -> sum(x) < 7 ? missing : true)))
+    # an error in a method passes through
+    @test_throws ErrorException summarize(gx; s = :x => myerr)
+    @test_throws ErrorException summarize(Table(; x = Int[]); s = :x => myerr)
+    @test msg(() -> summarize(gx; s = :x => myargerr)) == "custom"
+    @test msg(() -> summarize(Table(; x = Int[]); s = :x => myargerr)) == "custom"
+    # a vector is not a single value, from a method too
+    @test msg(() -> summarize(gx; s = :x => myvecs)) ==
+        "summarize: a result must be a single value per group. Got s gave a vector of 1 " *
+        "value in group g = \"a\"." * S1END
+    @test summarize(Table(); n = t -> nrow(t)).n == [0]
 end

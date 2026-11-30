@@ -8,17 +8,33 @@ or a `Vector` with one value per group, in group order. For every group the valu
 equal `f(v)`, where `v` holds the values of `col` in the rows of that group, in row
 order, and have the type that `f(v)` has. `col` is the column of the table, not
 gathered, and `gi` is the group index (`gi.codes`, `gi.perm`, `gi.starts`,
-`gi.ngroups`, see `TableOps.GroupIndex`). A group is never empty, except that an
+`gi.ngroups`, see `TableOps.GroupIndex`): `gi.codes[i]` is the group of row `i` of
+`col`, and the rows of group `g`, in row order, are
+`gi.perm[gi.starts[g]:gi.starts[g + 1] - 1]`. A group is never empty, except that an
 ungrouped table with no rows is one group of no rows: a method must then return what
 `f` gives on an empty vector, or `nothing`. A result of the wrong length is an error.
-`col` and `gi` must not be modified. The result is narrowed as the generic path
-narrows it: a `Union{Missing,T}` result with no `missing` becomes a `Vector{T}`, a result
-that is all `missing` becomes a `Vector{Missing}`, and an abstract element type such as
-`Any` becomes the one concrete type the values have. A result that is `col` itself, or
-shares its memory, is copied.
+`col` and `gi` must not be modified. A result that is not a vector is an error. The
+result is narrowed as the generic path narrows it: a `Union{Missing,T}` result with no
+`missing` becomes a `Vector{T}`, a result that is all `missing` becomes a
+`Vector{Missing}`, and an abstract element type such as `Any` becomes the one concrete
+type the values have. Each value must be a single value, as the result of a function
+in `summarize` must. A result that is `col` itself, or shares its memory, is copied.
 
 The default method returns `nothing`. A method for `f` applies only to a bare function,
 never to a lambda or `each(f)`, because the type of the function selects it.
+
+The package has methods for these functions. They give the same value (`isequal`) and
+the same type as calling `f` on each group:
+
+| Function | Columns |
+|---|---|
+| `length`, `n_distinct` | any |
+| `first`, `last` | element type without `missing` is concrete |
+| `sum` | `Bool`, `Int8`–`Int64`, `UInt8`–`UInt64`; may hold `missing` |
+| `minimum`, `maximum` | `Bool`, integers, `Float32`, `Float64`; may hold `missing` |
+
+A sum of floating-point numbers has no fast path: `summarize` calls `sum` on each
+group's values.
 
 # Examples
 ```jldoctest
@@ -38,7 +54,7 @@ julia> summarize(gt; n = :x => mycount).n
  2
 ```
 """
-grouped_reduce(f, col::AbstractVector, gi::GroupIndex) = nothing
+grouped_reduce(f, col, gi) = nothing
 
 """
     summarize(t, specs...; name = spec, ...)
@@ -76,9 +92,10 @@ column is typed only when a fast path computed it, else it holds `Missing`. A fu
 that fails on the empty ungrouped table is an error that suggests an initial value,
 for example `:x => (x -> maximum(x; init = 0))`.
 
-A specification `name = :col => f` with one column and a bare function `f` first asks
-[`grouped_reduce`](@ref) for a fast path, which must give the result of calling `f` on
-each group.
+A specification `name = :col => f` with one column first asks [`grouped_reduce`](@ref)
+for a fast path (`length`, `sum` of integers, `minimum`, `maximum`, `first`, `last`
+and [`n_distinct`](@ref) have one), which gives the same value (`isequal`) and type as
+calling `f` on each group; otherwise `f` is called on each group's values.
 
 # Examples
 ```jldoctest
@@ -177,28 +194,81 @@ function _sumparts(s::ColSpec, st::Table, gi::GroupIndex, gt,
     parts
 end
 
-function _fastvec(s::ColSpec, base::Table, gi::GroupIndex)
-    length(s.inputs) == 1 || return nothing
-    col = _column(base, s.inputs[1], :summarize)
+_grp(gt, g::Int) = gt === nothing ? nothing : (gt, g)
+
+function _notvector(s::ColSpec, r)
+    _argerror(:summarize, "grouped_reduce returned something that is not a vector",
+        Text("$(s.name) gave a value of type $(_fmt_value(typeof(r)))"),
+        "Return a vector with one value per group, or return nothing for no fast path.")
+end
+
+# Several types: _unifytype names the two groups.
+function _fastnarrow(name::Symbol, v::Vector{T}, gt) where {T}
+    (T === Missing || isconcretetype(nonmissingtype(T))) && return _narrowmissing(v)
+    U = _unifytype(:summarize, name, Type[typeof(x) for x in v], gt)
+    _narrowmissing(Vector{U}(v))
+end
+
+function _fastvec(s::ColSpec, col::AbstractVector, gi::GroupIndex, gt)
     r = grouped_reduce(s.f, col, gi)
     r === nothing && return nothing
+    r isa AbstractVector || _notvector(s, r)
     length(r) == gi.ngroups || _argerror(:summarize,
         "grouped_reduce returned the wrong number of values",
         Text("$(_values(length(r))) for $(gi.ngroups) " *
              "group$(gi.ngroups == 1 ? "" : "s")"),
         "Return one value per group, or return nothing for no fast path.")
-    v = _narrowmissing(_concrete(:summarize, s.name, r isa Vector ? r : Vector(r)))
+    v = _fastnarrow(s.name, r isa Vector ? r : Vector(r), gt)
+    k = findfirst(!ismissing, v)
+    k === nothing || _single(s.name, v[k], _grp(gt, k))
     v === col || Base.mightalias(v, col) ? copy(v) : v
 end
 
+# Stops at the first result of another type.
+function _fill1!(f::F, col::AbstractVector, gi::GroupIndex, out::Vector{R},
+                 bad::Base.RefValue{Any})::Int where {F,R}
+    starts = gi.starts
+    for g in 2:gi.ngroups
+        r = f(view(col, starts[g]:starts[g + 1] - 1))
+        r isa R || (bad[] = r; return g)
+        out[g] = r::R
+    end
+    gi.ngroups + 1
+end
+
+_unifyparts(name::Symbol, parts::Vector{Any}, gt)::Vector =
+    Vector{_unifytype(:summarize, name, Type[typeof(r) for r in parts], gt)}(parts)
+
+# Barrier: f and the column have concrete types here.
+function _reduce1(f::F, col::AbstractVector, gi::GroupIndex, name::Symbol,
+                  gt)::Vector where {F}
+    n, starts = gi.ngroups, gi.starts
+    r1 = _single(name, f(view(col, 1:starts[2] - 1)), _grp(gt, 1))
+    out = Vector{typeof(r1)}(undef, n)
+    out[1] = r1
+    bad = Ref{Any}(nothing)
+    g = _fill1!(f, col, gi, out, bad)
+    g > n && return out
+    parts = Vector{Any}(undef, n)
+    copyto!(parts, 1, out, 1, g - 1)
+    parts[g] = _single(name, bad[], _grp(gt, g))
+    for h in g + 1:n
+        r = f(view(col, starts[h]:starts[h + 1] - 1))
+        parts[h] = _single(name, r, _grp(gt, h))
+    end
+    _unifyparts(name, parts, gt)
+end
+
 function _summaryvec(s::ColSpec, base::Table, gi::GroupIndex, gt)::Vector
-    r = _fastvec(s, base, gi)
-    r === nothing || return r
+    if length(s.inputs) == 1
+        col = _column(base, s.inputs[1], :summarize)
+        r = _fastvec(s, col, gi, gt)
+        r === nothing || return r
+        isempty(gi.perm) || return _reduce1(s.f, _gather(col, gi.perm), gi, s.name, gt)
+    end
     st = _gsorted(base, gi, _needed(ColSpec[s], base), :summarize)
     empty = gt === nothing && nrow(base) == 0
-    rs = _sumparts(s, st, gi, gt, empty)
-    T = _unifytype(:summarize, s.name, Type[typeof(r) for r in rs], gt)
-    Vector{T}(rs)
+    _unifyparts(s.name, _sumparts(s, st, gi, gt, empty), gt)
 end
 
 function _summarize(t::AbstractTable, specs::Vector{ColSpec})::Table
@@ -221,4 +291,140 @@ function _summarize(t::AbstractTable, specs::Vector{ColSpec})::Table
         push!(cols, _summaryvec(s, base, gi, gt))
     end
     _newtable(names, cols)
+end
+
+"""
+    n_distinct(x, ...)
+
+The number of distinct values of the vector `x`, or of distinct rows when there are
+several vectors of one length. Values are compared as [`group_by`](@ref) compares
+keys: `missing` is one value, `NaN` is one value and `-0.0` equals `0.0`, so
+`n_distinct(t.x)` is the number of rows of `distinct(t, :x)`. To leave out the missing
+values write `n_distinct(collect(skipmissing(x)))`. In [`summarize`](@ref) it counts
+per group, for example `:x => n_distinct`.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> n_distinct([1, 2, 1, missing, missing])
+3
+
+julia> n_distinct(collect(skipmissing([1, 2, 1, missing, missing])))
+2
+
+julia> n_distinct([1, 1, 2], ["a", "b", "b"])
+3
+
+julia> gt = group_by(Table(; g = [1, 1, 2], x = [5, 5, 6]), :g);
+
+julia> summarize(gt; n = :x => n_distinct).n
+2-element Vector{Int64}:
+ 1
+ 1
+```
+"""
+function n_distinct(xs...)
+    isempty(xs) && _argerror(:n_distinct, "needs at least one column",
+        Text("no arguments"), "Write n_distinct(x) or n_distinct(x, y).")
+    for x in xs
+        x isa AbstractVector || _argerror(:n_distinct, "arguments must be vectors", x,
+            "Pass columns; to skip missing values write " *
+            "n_distinct(collect(skipmissing(x))).")
+    end
+    for x in xs
+        length(x) == length(xs[1]) || _argerror(:n_distinct,
+            "columns have different lengths",
+            Text("$(length(xs[1])) and $(length(x)) rows"),
+            "Pass vectors of the same length.")
+    end
+    _n_distinct(AbstractVector[xs...])
+end
+
+_n_distinct(cols::Vector{AbstractVector})::Int = encode_keys(cols; sort = false)[2]
+
+const _RealTypes = Union{_TableInt,Float32,Float64}
+
+# The type of sum of a vector of S.
+_sumtype(::Type{<:Union{Bool,Int8,Int16,Int32}}) = Int
+_sumtype(::Type{Int64}) = Int64
+_sumtype(::Type{<:Union{UInt8,UInt16,UInt32}}) = UInt
+_sumtype(::Type{UInt64}) = UInt64
+
+_hasempty(gi::GroupIndex) = any(g -> gi.starts[g] == gi.starts[g + 1], 1:gi.ngroups)
+
+_isconcretecol(::Type{T}) where {T} =
+    nonmissingtype(T) === Union{} || isconcretetype(nonmissingtype(T))
+
+# Wrapping addition ignores order, so the sum is exact.
+function _gsum(col::AbstractVector{T}, gi::GroupIndex, ::Type{R}) where {T,R}
+    acc = zeros(R, gi.ngroups)
+    bad = falses(gi.ngroups)
+    for (i, c) in enumerate(gi.codes)
+        x = col[i]
+        x === missing ? (bad[c] = true) : (acc[c] += R(x))
+    end
+    Missing <: T ? Union{Missing,R}[bad[g] ? missing : acc[g] for g in 1:gi.ngroups] : acc
+end
+
+# min and max do not depend on the order of the values.
+function _gfold(op::F, col::AbstractVector{T}, gi::GroupIndex)::Vector{T} where {F,T}
+    acc = Vector{T}(undef, gi.ngroups)
+    for g in 1:gi.ngroups
+        acc[g] = col[gi.perm[gi.starts[g]]]
+    end
+    for (i, c) in enumerate(gi.codes)
+        acc[c] = op(acc[c], col[i])
+    end
+    acc
+end
+
+function _gminmax(op::F, col::AbstractVector{T}, gi::GroupIndex) where {F,T}
+    S = nonmissingtype(T)
+    (S === Union{} || !isconcretetype(S) || _hasempty(gi)) && return nothing
+    _gfold(op, col, gi)
+end
+
+function _gdistinct(codes::Vector{Int}, k::Int, gi::GroupIndex)::Vector{Int}
+    stamp = zeros(Int, k)
+    out = zeros(Int, gi.ngroups)
+    for g in 1:gi.ngroups, j in gi.starts[g]:gi.starts[g + 1] - 1
+        c = codes[gi.perm[j]]
+        stamp[c] == g || (stamp[c] = g; out[g] += 1)
+    end
+    out
+end
+
+grouped_reduce(::typeof(length), col::AbstractVector, gi::GroupIndex) = diff(gi.starts)
+
+function grouped_reduce(::typeof(sum), col::AbstractVector{T},
+                        gi::GroupIndex) where {T<:Union{Missing,_TableInt}}
+    S = nonmissingtype(T)
+    (S === Union{} || !isconcretetype(S)) && return nothing
+    # An empty sum keeps a small type if missing is possible.
+    Missing <: T && S !== _sumtype(S) && _hasempty(gi) && return nothing
+    _gsum(col, gi, _sumtype(S))
+end
+
+grouped_reduce(::typeof(minimum), col::AbstractVector{T},
+               gi::GroupIndex) where {T<:Union{Missing,_RealTypes}} = _gminmax(min, col, gi)
+
+grouped_reduce(::typeof(maximum), col::AbstractVector{T},
+               gi::GroupIndex) where {T<:Union{Missing,_RealTypes}} = _gminmax(max, col, gi)
+
+function grouped_reduce(::typeof(first), col::AbstractVector{T},
+                        gi::GroupIndex) where {T}
+    (_isconcretecol(T) && !_hasempty(gi)) || return nothing
+    T[col[gi.perm[gi.starts[g]]] for g in 1:gi.ngroups]
+end
+
+function grouped_reduce(::typeof(last), col::AbstractVector{T},
+                        gi::GroupIndex) where {T}
+    (_isconcretecol(T) && !_hasempty(gi)) || return nothing
+    T[col[gi.perm[gi.starts[g + 1] - 1]] for g in 1:gi.ngroups]
+end
+
+function grouped_reduce(::typeof(n_distinct), col::AbstractVector, gi::GroupIndex)
+    codes, k = _codes(col)
+    _gdistinct(codes, k, gi)
 end

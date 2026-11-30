@@ -26,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `summarize` (alias `summarise`): one value per group, group columns first; a table
   that is not grouped is one group, also with no rows; `grouped_reduce` is the
   extension point for fast reductions.
+- `n_distinct` counts distinct values or rows (`missing` is one value, as in
+  `distinct`). `summarize` computes `length`, `n_distinct`, `first` and `last`
+  (concrete columns), and for numbers and `Bool` `minimum`, `maximum`, and the `sum`
+  of `Bool` and `Int8`–`Int64`/`UInt8`–`UInt64` in one pass per column; each gives
+  the same value (`isequal`) and type as calling the function on each group. A
+  floating-point `sum` is the result of calling `sum` on each group's values. A
+  function of one column is called once per group on a view of that group's values.
 - `select`, `rename`, `relocate` and `pull` accept a grouped table; `select`
   refuses to drop a group column and, like `rename`, follows a renamed one.
 - `slice_sample`: a reproducible random sample of rows; `rng` is required,
