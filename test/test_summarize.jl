@@ -131,10 +131,8 @@ end
         "values in group g = \"a\"." * S1END
     @test msg(() -> summarize(gx; v = :x => each(x -> x))) ==
         msg(() -> summarize(gx; v = :x => (x -> x)))
-    @test msg(() -> summarize(gx; z = :x => (x -> sum(x) > 6 ? 1 : 1.5))) ==
-        "summarize: a column mixes element types. Got z holds Float64 in group " *
-        "g = \"a\" and Int64 in group g = \"b\". " *
-        "Give the column one element type, for example by converting the values."
+    zc = summarize(gx; z = :x => (x -> sum(x) > 6 ? 1 : 1.5)).z
+    @test zc == [1.5, 1.0] && zc isa Vector{Float64}
     gk1 = group_by(Table(; k = um(Int)[1, missing], x = [1, 2]), :k)
     @test msg(() -> summarize(gk1; z = :x => (x -> x[1] == 1 ? 1 : "a"))) ==
         "summarize: a column mixes element types. Got z holds Int64 in group k = 1 " *
@@ -305,6 +303,121 @@ mynone(x) = sum(x)
 TableOps.grouped_reduce(::typeof(mynone), col::AbstractVector, gi::TableOps.GroupIndex) =
     nothing
 
+# A user grouped_reduce that returns a fixed vector.
+struct FixedReduce{V} <: Function
+    v::V
+end
+(f::FixedReduce)(x) = sum(x)
+TableOps.grouped_reduce(f::FixedReduce, col::AbstractVector{Int},
+                        gi::TableOps.GroupIndex) = f.v
+
+@testset "summarize: types combine across groups" begin
+    g2 = group_by(Table(; g = ["a", "b"], x = [1, 2]), :g)
+    g3 = group_by(Table(; g = ["a", "b", "c"], x = [1, 2, 3]), :g)
+    # the same function in five ways to run it
+    typed(a, b) = summarize(g2; z = :x => (x -> x[1] == 1 ? a : b)).z
+    multi(a, b) = summarize(g2; z = [:x, :g] => ((x, g) -> x[1] == 1 ? a : b)).z
+    tbl(a, b) = summarize(g2; z = t -> t.x[1] == 1 ? a : b).z
+    fast(a, b) = summarize(g2; z = :x => FixedReduce(Any[a, b])).z
+    fastu(a, b) = summarize(g2; z = :x => FixedReduce(Union{typeof(a),typeof(b)}[a, b])).z
+    forms = (typed, multi, tbl, fast, fastu)
+    three(a, b, c) = summarize(g3; z = :x => (x -> x[1] == 1 ? a : x[1] == 2 ? b : c)).z
+    three2(a, b, c) = summarize(g3;
+        z = [:x, :g] => ((x, g) -> x[1] == 1 ? a : x[1] == 2 ? b : c)).z
+    three3(a, b, c) = summarize(g3; z = :x => FixedReduce(Any[a, b, c])).z
+    err(v, g) = "summarize: an integer has no exact Float64 value. Got z holds $v in " *
+        "group g = \"$g\". Convert the values yourself, or return only integers or " *
+        "only floats. Float64 holds every integer up to 2^53."
+    mixed(S, g1, U, g2) = "summarize: a column mixes element types. Got z holds $S in " *
+        "group g = \"$g1\" and $U in group g = \"$g2\". Give the column one element " *
+        "type, for example by converting the values."
+    cases = ((1, 2.5, Float64), (Int32(1), Float32(2.5), Float64),
+             (Int8(1), 2, Int64), (UInt8(1), Int8(-2), Int16),
+             (UInt32(1), Int64(-2), Int64), (UInt64(1), Int64(-2), Int128),
+             (UInt64(1), UInt8(2), UInt64), (UInt64(1), 2.5, Float64),
+             (Float32(1), 2.5, Float64), (Float16(1), Float32(2.5), Float32))
+    for (a, b, T) in cases, (p, q) in ((a, b), (b, a)), f in forms
+        z = f(p, q)
+        @test eltype(z) === T && z[1] == p && z[2] == q
+    end
+    for f in (three, three2, three3)
+        @test f(1, 2.5, Int8(3)) == [1.0, 2.5, 3.0] && eltype(f(1, 2.5, Int8(3))) == Float64
+        @test isequal(f(missing, 1, 2.5), [missing, 1.0, 2.5])
+        @test eltype(f(missing, 1, 2.5)) == um(Float64)
+        @test isequal(f(1, missing, 2.5), [1.0, missing, 2.5])
+        @test isequal(f(1, 2.5, missing), [1.0, 2.5, missing])
+        @test eltype(f(1, 2.5, missing)) == um(Float64)
+        @test eltype(f(Int8(1), Int16(2), Int32(3))) === Int32
+        @test msg(() -> f(missing, 1, "a")) == mixed("Int64", "b", "String", "c")
+        @test msg(() -> f(1, 2.5, true)) == mixed("Int64", "a", "Bool", "c")
+        @test msg(() -> f(2^53, 2.5, 2^53 + 1)) == err("9007199254740993", "c")
+        @test msg(() -> f(2^53 + 1, missing, 1.5)) == err("9007199254740993", "a")
+        @test msg(() -> f(1.5, 1, 2^53 + 1)) == err("9007199254740993", "c")
+    end
+    # each message names the type its group holds
+    for f in (three, three2, three3)
+        @test msg(() -> f(Int8(1), Float32(2.5), "a")) == mixed("Int8", "a", "String", "c")
+        @test msg(() -> f(Int8(1), UInt8(2), "a")) == mixed("Int8", "a", "String", "c")
+        @test msg(() -> f(Float32(1), Int8(2), "a")) == mixed("Float32", "a", "String", "c")
+    end
+    # the result does not depend on the order of the groups
+    perms = ((1, 2, 3), (1, 3, 2), (2, 1, 3), (2, 3, 1), (3, 1, 2), (3, 2, 1))
+    for f in (three, three2, three3),
+        p in ((UInt128, Float64, Int8), (Int8, UInt8, Int64), (Float32, Int16, Float16),
+              (UInt64, Int8, Int16))
+        rs = [f((p[i](1) for i in q)...) for q in perms]
+        @test all(r -> r == rs[1] && eltype(r) === eltype(rs[1]), rs)
+    end
+    for f in forms
+        @test f(2^53 + 2, 1.5)[1] === 9007199254740994.0
+        for (a, b) in ((typemin(Int8), typemax(UInt64)), (typemax(UInt64), typemin(Int64)),
+                       (typemax(UInt128), typemax(UInt8)),
+                       (typemin(Int128), typemax(UInt64)),
+                       (typemin(Int16), typemax(Int64)), (typemax(Int32), typemin(Int8)))
+            z = f(a, b)
+            @test z[1] == a && z[2] == b
+        end
+    end
+    for f in forms
+        @test msg(() -> f(true, 1)) == mixed("Bool", "a", "Int64", "b")
+        @test msg(() -> f(1, true)) == mixed("Int64", "a", "Bool", "b")
+        @test msg(() -> f(2.5, "s")) == mixed("Float64", "a", "String", "b")
+        @test msg(() -> f(1//2, 1)) == mixed("Rational{Int64}", "a", "Int64", "b")
+        @test msg(() -> f(big(1.5), 2.5)) == mixed("BigFloat", "a", "Float64", "b")
+        @test msg(() -> f(1 + 2im, 1)) == mixed("Complex{Int64}", "a", "Int64", "b")
+        @test msg(() -> f(π, 1.0)) == mixed(string(typeof(π)), "a", "Float64", "b")
+        @test signbit(f(1, -0.0)[2]) && !signbit(f(1, -0.0)[1])
+        @test isequal(f(NaN, 1), [NaN, 1.0])
+        @test msg(() -> f(UInt128(1), Int8(-2))) == mixed("UInt128", "a", "Int8", "b")
+        @test f(2^53, 1.5)[1] === 9007199254740992.0 && f(1.5, -2^53)[2] === -2.0^53
+        @test msg(() -> f(2^53 + 1, 1.5)) == err("9007199254740993", "a")
+        @test msg(() -> f(1.5, 2^53 + 1)) == err("9007199254740993", "b")
+        @test msg(() -> f(-2^53 - 1, 1.5)) == err("-9007199254740993", "a")
+        @test msg(() -> f(typemax(Int), 1.5)) == err("9223372036854775807", "a")
+        @test msg(() -> f(UInt64(2)^53 + 1, 1.5)) == err("9007199254740993", "a")
+        @test f(2^53 + 1, Int8(1)) == [2^53 + 1, 1]
+        @test f(Int32(16777217), Float32(1.5))[1] === 16777217.0
+    end
+    # the order of groups in the table
+    zr = summarize(gx; z = :x => (x -> sum(x) > 6 ? 1 : 2.5))
+    @test names(zr) == [:g, :z] && zr.z == [2.5, 1.0] && zr.z isa Vector{Float64}
+    fz = :x => (x -> sum(x) > 6 ? 1 : 2.5)
+    @test same_table(check_forms_agree(summarize, gx; z = fz), zr)
+    check_grouped_input_unchanged(g -> summarize(g; z = :x => (x -> sum(x) > 6 ? 1 : 2.5)),
+                                  gx)
+    check_concrete_eltypes(zr)
+    # no groups
+    z0 = group_by(Table(; a = Int[], x = Int[]), :a)
+    @test summarize(z0; z = :x => (x -> 1)).z isa Vector{Missing}
+    @test TableOps._unifytype(:summarize, :z, Type[], nothing) === Missing
+    @test TableOps._unifyparts(:z, Any[], nothing) isa Vector{Missing}
+    @test TableOps._unifyparts(:z, Any[1, 2.5, missing], g3) isa
+          Vector{Union{Missing,Float64}}
+    @test TableOps._fastnarrow(:z, Any[1, 2.5], g2) == [1.0, 2.5]
+    @test msg(() -> TableOps._fastnarrow(:z, Any[1, 2^53 + 1, 2.5], g3)) ==
+        err("9007199254740993", "b")
+end
+
 @testset "grouped_reduce contract" begin
     gi = TableOps.GroupIndex([2, 1, 2, 1, 2], 2)
     @test grouped_reduce(x -> sum(x), [1, 2, 3], gi) === nothing
@@ -345,10 +458,8 @@ TableOps.grouped_reduce(::typeof(mynone), col::AbstractVector, gi::TableOps.Grou
     @test r.s isa Vector{Missing} && length(r.s) == 2
     @test summarize(gx; s = :x => myany).s isa Vector{Int}
     @test summarize(gx; s = :x => myany).s == [1, 2]
-    @test msg(() -> summarize(gx; s = :x => mymix)) ==
-        "summarize: a column mixes element types. Got s holds Int64 in group " *
-        "g = \"a\" and Float64 in group g = \"b\". " *
-        "Give the column one element type, for example by converting the values."
+    @test summarize(gx; s = :x => mymix).s == [1.0, 1.5]
+    @test summarize(gx; s = :x => mymix).s isa Vector{Float64}
     @test same_table(summarize(gx; s = :x => mysum2),
                      summarize(gx; s = :x => (x -> sum(x))))
     @test same_table(summarize(gx; s = :x => mymisssum6),
@@ -701,10 +812,10 @@ end
         @test grouped_reduce(f, umi, gu) === nothing
     end
     gmix = group_by(Table(; g = [1, 2, 1], x = ui[1:3]), :g)
-    for f in (sum, minimum, maximum)
-        @test msg(() -> summarize(gmix; s = :x => f)) ==
-            msg(() -> summarize(gmix; s = :x => (x -> f(x))))
-        @test msg(() -> summarize(gmix; s = :x => f)) !== nothing
+    for (f, T) in ((sum, Int128), (minimum, Int16), (maximum, Int16))
+        @test same_table(summarize(gmix; s = :x => f),
+                         summarize(gmix; s = :x => (x -> f(x))))
+        @test summarize(gmix; s = :x => f).s isa Vector{T}
     end
     # Bool columns
     gb = group_by(Table(; g = [1, 1, 2], b = [true, false, true]), :g)
@@ -836,6 +947,7 @@ function nanmix(::Type{T}, codes, rng, miss) where {T}
     x[g1[1]], x[g1[2]], x[g1[3]] = T(NaN), neg, pay
     miss && (x[g1[4]] = missing)
     x[g2[1]], x[g2[2]] = pay, neg
+    x[findlast(==(3), codes)] = neg
     miss ? x : T[v for v in x]
 end
 
@@ -866,6 +978,7 @@ end
     @test isequal(grouped_reduce(maximum, cols[:nanm], gi)[1], missing)
     @test isequal(grouped_reduce(maximum, cols[:nan], gi)[1], NaN)
     @test isequal(grouped_reduce(minimum, cols[:nan], gi)[2], NaN)
+    @test isequal(grouped_reduce(maximum, cols[:nan], gi)[3], NaN)
 end
 
 @testset "grouped_reduce fast paths: one-element groups" begin
@@ -904,10 +1017,8 @@ end
     @test msg(() -> summarize(gx; s = :x => (x -> sum(x) > 6 ? (1, 2) : 1))) ==
         "summarize: a result must be a single value per group. Got s gave a value of " *
         "type Tuple{Int64, Int64} in group g = \"b\"." * S1END
-    @test msg(() -> summarize(gx; s = :x => (x -> sum(x) > 6 ? 1.5 : 1))) ==
-        "summarize: a column mixes element types. Got s holds Int64 in group " *
-        "g = \"a\" and Float64 in group g = \"b\". " *
-        "Give the column one element type, for example by converting the values."
+    zc = summarize(gx; s = :x => (x -> sum(x) > 6 ? 1.5 : 1)).s
+    @test zc == [1.0, 1.5] && zc isa Vector{Float64}
     # the type changes in the middle
     g3 = group_by(Table(; g = [1, 2, 2, 3], x = [1, 2, 3, 4]), :g)
     r = summarize(g3; s = :x => (x -> length(x) == 2 ? missing : sum(x)))

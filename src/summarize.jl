@@ -17,7 +17,8 @@ ungrouped table with no rows is one group of no rows: a method must then return 
 result is narrowed as the generic path narrows it: a `Union{Missing,T}` result with no
 `missing` becomes a `Vector{T}`, a result that is all `missing` becomes a
 `Vector{Missing}`, and an abstract element type such as `Any` becomes the one concrete
-type the values have. Each value must be a single value, as the result of a function
+type the values have, or the type they combine to (`summarize` combines as `mutate`
+does). Each value must be a single value, as the result of a function
 in `summarize` must. A result that is `col` itself, or shares its memory, is copied.
 
 The default method returns `nothing`. A method for `f` applies only to a bare function,
@@ -79,8 +80,13 @@ returns one value per row belongs in [`mutate`](@ref). A column is a vector, so
 column function gets `SubArray` views of a copy of the group's columns (`collect` one
 if you need a `Vector`); a function of the table gets a `Table` of those views. The
 results of the groups are collected into a column of the one type they have, plus
-`Missing` only if some group gave `missing`; a mixture of types is an error that names
-two groups. Specifications are independent: one cannot read the result of another.
+`Missing` only if some group gave `missing`. Fixed-size numbers of different types
+combine: integers to the wider integer type (a signed and an unsigned type to the
+smallest signed type that holds both; `UInt128` with a signed type is an error), floats
+to the wider float, and integers with floats to a float of at least `Float64`. An
+integer that `Float64` cannot hold exactly (some beyond 2^53) is an error, and any
+other mixture of types is an error that names two groups. Specifications are
+independent: one cannot read the result of another.
 
 The result starts with the group columns, taken from the first row of each group and
 keeping the element type of the table, followed by the specifications, in the order
@@ -202,11 +208,22 @@ function _notvector(s::ColSpec, r)
         "Return a vector with one value per group, or return nothing for no fast path.")
 end
 
+# Integers must stay exact when they become floats.
+function _convertall(name::Symbol, ::Type{T}, v::AbstractVector, gt)::Vector{T} where {T}
+    F = nonmissingtype(T)
+    if F <: AbstractFloat
+        for g in eachindex(v)
+            _isexact(v[g], F) || _inexact(:summarize, name, F, v[g], _grp(gt, g))
+        end
+    end
+    Vector{T}(v)
+end
+
 # Several types: _unifytype names the two groups.
 function _fastnarrow(name::Symbol, v::Vector{T}, gt) where {T}
     (T === Missing || isconcretetype(nonmissingtype(T))) && return _narrowmissing(v)
     U = _unifytype(:summarize, name, Type[typeof(x) for x in v], gt)
-    _narrowmissing(Vector{U}(v))
+    _narrowmissing(_convertall(name, U, v, gt))
 end
 
 function _fastvec(s::ColSpec, col::AbstractVector, gi::GroupIndex, gt)
@@ -237,7 +254,8 @@ function _fill1!(f::F, col::AbstractVector, gi::GroupIndex, out::Vector{R},
 end
 
 _unifyparts(name::Symbol, parts::Vector{Any}, gt)::Vector =
-    Vector{_unifytype(:summarize, name, Type[typeof(r) for r in parts], gt)}(parts)
+    _convertall(name, _unifytype(:summarize, name, Type[typeof(r) for r in parts], gt),
+                parts, gt)
 
 # Barrier: f and the column have concrete types here.
 function _reduce1(f::F, col::AbstractVector, gi::GroupIndex, name::Symbol,
@@ -367,7 +385,7 @@ function _gsum(col::AbstractVector{T}, gi::GroupIndex, ::Type{R}) where {T,R}
     Missing <: T ? Union{Missing,R}[bad[g] ? missing : acc[g] for g in 1:gi.ngroups] : acc
 end
 
-# min and max do not depend on the order of the values.
+# Under isequal, min and max ignore the order of values.
 function _gfold(op::F, col::AbstractVector{T}, gi::GroupIndex)::Vector{T} where {F,T}
     acc = Vector{T}(undef, gi.ngroups)
     for g in 1:gi.ngroups

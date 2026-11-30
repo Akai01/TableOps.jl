@@ -290,9 +290,10 @@ pass that is not a column of the table is kept as it is, not copied, as in
 `Table`. A result with an abstract element
 type, such as `Vector{Any}`, becomes a vector of the one concrete type it
 holds (plus `missing`), or `Vector{Missing}` when it holds no value other than
-`missing`; a mixture of types is an error. A tuple, `NamedTuple`, matrix, set,
-dictionary, table, generator, `skipmissing`, `keys`, `values` or other
-`Base.Iterators` iterator is an error, not a constant: write `name = [x]` to
+`missing`. Fixed-size numbers of different types combine as described under
+"Grouped tables" below, and any other mixture of types is an error. A tuple,
+`NamedTuple`, matrix, set, dictionary, table, generator, `skipmissing`, `keys`, `values`
+or other `Base.Iterators` iterator is an error, not a constant: write `name = [x]` to
 put one in every row. `nothing` is an error too;
 use `missing` for an absent value. Unchanged columns are shared with `t`.
 A specification without a name, such as `mutate(t, :a => sum)`, is an error.
@@ -309,8 +310,15 @@ so changing them does not change the table. A result of length 1 is repeated for
 any other length must be the size of the group (a vector value too: with groups
 of equal size it is repeated in every group), and later specifications see
 earlier results. The result is grouped by the same index. A group column cannot
-be changed. The results of all groups must have one element type (plus `missing`
-if any group has it), else it is an error. If the element type of every group's
+be changed. The results of the groups must have one element type (plus `missing`
+if any group has it), except that fixed-size numbers (`Int8`–`Int128`,
+`UInt8`–`UInt128`, `Float16`, `Float32`, `Float64`) of different types combine, within
+a group or across groups: integers to the wider integer type (a signed and an unsigned
+type to the smallest signed type that holds both; `UInt128` with a signed type is an
+error), floats to the wider float, and integers with floats to a float of at least
+`Float64`. An integer that `Float64` cannot hold exactly (some beyond 2^53) is an
+error, and any other mix of types (`Bool`, `BigInt`, `Rational`, `Complex`, a `String`)
+is an error that names two groups. If the element type of every group's
 result is `Missing`, the column is a `Vector{Missing}`. A grouped table with no rows has
 no groups: each specification then runs once on the empty columns, as on a table
 with no rows, and a replaced column keeps its type.
@@ -397,25 +405,75 @@ function _concrete(verb::Symbol, name::Symbol, v::Vector{T},
                    grp = nothing)::Vector where {T}
     U = nonmissingtype(T)
     (T === Missing || isconcretetype(U)) && return v
-    S, miss = _scantypes(verb, name, v, grp)
-    S === nothing ? Vector{Missing}(v) : _narrow(v, S, miss)
+    S, miss, ints = _scantypes(verb, name, v, grp)
+    S === nothing && return Vector{Missing}(v)
+    S <: AbstractFloat && ints && _checkexact(verb, name, S, v, grp)
+    _narrow(v, S, miss)
 end
 
-# Stops at the second type so the error names two.
-function _scantypes(verb::Symbol, name::Symbol, v::Vector, grp = nothing)
-    S, miss = nothing, false
-    for x in v
-        if x === missing
-            miss = true
-        elseif S === nothing
-            S = typeof(x)
-        elseif typeof(x) !== S
-            _argerror(verb, "a column mixes element types",
-                Text("$name holds $S and $(typeof(x))" * _ingroup(grp)),
-                "Give the column one element type, for example by converting the values.")
-        end
+const _INTS = (Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128)
+const _FLOATS = (Float16, Float32, Float64)
+
+# Order does not matter, so the whole set is looked at.
+function _combine(types::Vector{Type})::Union{Type,Nothing}
+    length(types) <= 1 && return isempty(types) ? Union{} : types[1]
+    all(_isnum, types) || return nothing
+    fl = filter(in(_FLOATS), types)
+    isempty(fl) || return reduce(promote_type, fl;
+        init = length(fl) < length(types) ? Float64 : Float16)
+    sg, us = filter(T -> T <: Signed, types), filter(T -> T <: Unsigned, types)
+    isempty(us) && return reduce(promote_type, sg)
+    isempty(sg) && return reduce(promote_type, us)
+    w = max(maximum(sizeof, sg), 2 * maximum(sizeof, us))
+    w > 16 ? nothing : _INTS[trailing_zeros(w) + 1]
+end
+
+_isnum(T::Type) = T in _INTS || T in _FLOATS
+
+# Keeps each distinct type once, with its first place.
+_note!(seen::Vector{Type}, at::Vector{Int}, U::Type, i::Int) =
+    U in seen || (push!(seen, U); push!(at, i))
+
+# The combined type, or the places of two that clash.
+function _mergetypes(seen::Vector{Type})::Union{Type,Tuple{Int,Int}}
+    T = _combine(seen)
+    T === nothing || return T
+    allnum = all(_isnum, seen)
+    for j in 2:length(seen), i in 1:j - 1
+        (allnum || !_isnum(seen[i]) || !_isnum(seen[j])) &&
+            _combine(Type[seen[i], seen[j]]) === nothing && return (i, j)
     end
-    S, miss
+    error("no clashing pair")
+end
+
+# Only an integer can lose its value in a float.
+_maybeint(T::Type) = !(nonmissingtype(T) <: AbstractFloat)
+
+_isexact(x, ::Type) = true
+_isexact(x::Integer, ::Type{F}) where {F<:AbstractFloat} = F(x) == x
+
+_inexact(verb::Symbol, name::Symbol, ::Type{F}, x, grp) where {F} =
+    _argerror(verb, "an integer has no exact $F value",
+        Text("$name holds $x" * _ingroup(grp)),
+        "Convert the values yourself, or return only integers or only floats. " *
+        "$F holds every integer up to 2^$(precision(F)).")
+
+function _checkexact(verb::Symbol, name::Symbol, ::Type{F}, vals, grp) where {F}
+    for x in vals
+        _isexact(x, F) || _inexact(verb, name, F, x, grp)
+    end
+end
+
+function _scantypes(verb::Symbol, name::Symbol, v::Vector, grp = nothing)
+    seen, miss = Type[], false
+    for x in v
+        x === missing ? (miss = true) : typeof(x) in seen || push!(seen, typeof(x))
+    end
+    T = _mergetypes(seen)
+    T isa Tuple && _argerror(verb, "a column mixes element types",
+        Text("$name holds $(seen[T[1]]) and $(seen[T[2]])" * _ingroup(grp)),
+        "Give the column one element type, for example by converting the values.")
+    (T === Union{} ? nothing : T), miss, any(in(_INTS), seen)
 end
 
 _narrow(v::Vector, ::Type{S}, miss::Bool) where {S} =

@@ -497,9 +497,73 @@ end
     @test msg(() -> mutate(Table(; q = Any[1, "x", 2]); c = :q)) ==
         "mutate: a column mixes element types. Got c holds Int64 and String. " *
         "Give the column one element type, for example by converting the values."
-    @test msg(() -> mutate(t; c = :a => each(x -> x == 1 ? 1 : 2.5))) ==
-        "mutate: a column mixes element types. Got c holds Int64 and Float64. " *
+    cm = mutate(t; c = :a => each(x -> x == 1 ? 1 : 2.5)).c
+    @test cm == [1.0, 2.5, 2.5] && cm isa Vector{Float64}
+    # a mixed number result combines by the combine rule
+    num(v) = mutate(Table(; a = collect(1:length(v))); c = :a => (_ -> v)).c
+    err(v) = "mutate: an integer has no exact Float64 value. Got c holds $v. " *
+        "Convert the values yourself, or return only integers or only floats. " *
+        "Float64 holds every integer up to 2^53."
+    mix(a, b) = "mutate: a column mixes element types. Got c holds $a and $b. " *
         "Give the column one element type, for example by converting the values."
+    r13 = num(Any[1, 2.5, 3])
+    @test r13 == [1.0, 2.5, 3.0] && r13 isa Vector{Float64}
+    @test num(Any[Int8(1), UInt8(200)]) isa Vector{Int16}
+    @test num(Any[Int8(1), UInt8(200)]) == [1, 200]
+    @test isequal(num(Any[1, missing, 2.5]), [1.0, missing, 2.5])
+    @test num(Any[1, missing, 2.5]) isa Vector{Union{Missing,Float64}}
+    @test num(Any[Float16(1), Float32(2.5)]) isa Vector{Float32}
+    @test num(Any[Float32(1), 2, Float16(2.5)]) isa Vector{Float64}
+    @test num(Any[2^53, 0.5])[1] === 9007199254740992.0
+    @test num(Any[2^53 + 2, 0.5])[1] === 9007199254740994.0
+    @test num(Any[Int8(-2), 1.5, UInt128(1)]) == [-2.0, 1.5, 1.0]
+    @test msg(() -> num(Any[2^53 + 1, 0.5])) == err("9007199254740993")
+    @test msg(() -> num(Any[0.5, -2^53 - 1])) == err("-9007199254740993")
+    @test msg(() -> num(Any[0.5, typemax(UInt128)])) == err(typemax(UInt128))
+    @test num(Any[2^53 + 1, Int8(1)]) == [2^53 + 1, 1]
+    # the types in any order give one answer
+    perms = ((1, 2, 3), (1, 3, 2), (2, 1, 3), (2, 3, 1), (3, 1, 2), (3, 2, 1))
+    for p in ((UInt128, Float64, Int8), (Int8, UInt8, Int64), (Float32, Int16, Float16),
+              (UInt64, Int8, Int16), (UInt128, UInt8, Float32))
+        rs = [num(Any[p[i](1) for i in q]) for q in perms]
+        @test all(r -> r == rs[1] && eltype(r) === eltype(rs[1]), rs)
+    end
+    @test eltype(num(Any[UInt128(1), Float64(1), Int8(1)])) === Float64
+    @test eltype(num(Any[UInt128(1), Int8(1), Float64(1)])) === Float64
+    @test eltype(num(Any[Int8(1), UInt8(1), Int64(1)])) === Int64
+    @test eltype(num(Any[Float32(1), Int16(1), Float16(1)])) === Float64
+    # the values equal the originals at the extremes
+    for (a, b) in ((typemin(Int8), typemax(UInt64)), (typemin(Int64), typemax(UInt64)),
+                   (typemax(Int64), typemax(UInt32)), (typemin(Int32), typemax(Int128)),
+                   (typemin(Int128), typemax(UInt64)), (typemax(UInt64), typemin(Int8)),
+                   (typemin(Int8), typemax(Int8)), (typemin(Int16), typemax(UInt8)),
+                   (typemin(Int32), typemax(UInt16)), (typemin(Int64), typemax(UInt32)),
+                   (typemax(UInt128), typemax(UInt64)), (typemin(Int128), typemax(Int128)),
+                   (typemin(Int16), typemax(Int64)), (typemin(Int64), typemax(Int8)))
+        r = num(Any[a, b])
+        @test r[1] == a && r[2] == b
+    end
+    # types that do not combine stay an error
+    @test msg(() -> num(Any[true, 1])) == mix("Bool", "Int64")
+    @test msg(() -> num(Any["a", 1])) == mix("String", "Int64")
+    @test msg(() -> num(Any[1, 2.5, "a"])) == mix("Int64", "String")
+    @test msg(() -> num(Any[UInt128(1), Int8(-2)])) == mix("UInt128", "Int8")
+    @test msg(() -> num(Any[1, true, 2.5])) == mix("Int64", "Bool")
+    @test msg(() -> num(Any[1//2, 1])) == mix("Rational{Int64}", "Int64")
+    @test msg(() -> num(Any[big(1.5), 2.5])) == mix("BigFloat", "Float64")
+    @test msg(() -> num(Any[big(1), 2])) == mix("BigInt", "Int64")
+    @test msg(() -> num(Any[1 + 2im, 1])) == mix("Complex{Int64}", "Int64")
+    @test msg(() -> num(Any[π, 1.0])) == mix(string(typeof(π)), "Float64")
+    # combining keeps -0.0 and NaN
+    zn = num(Any[1, -0.0])
+    @test zn == [1.0, 0.0] && signbit(zn[2]) && !signbit(zn[1]) && zn isa Vector{Float64}
+    zn = num(Any[-0.0, Int8(1), Float32(-0.0)])
+    @test signbit(zn[1]) && signbit(zn[3]) && zn isa Vector{Float64}
+    zn = num(Any[1, NaN])
+    @test isequal(zn, [1.0, NaN]) && zn isa Vector{Float64}
+    @test isequal(num(Any[NaN, Float32(NaN), 1]), [NaN, NaN, 1.0])
+    @test num(Real[1f0, 2.0]) isa Vector{Float64} && num(Any[1.0, 2.0]) == [1.0, 2.0]
+    @test num(Real[1f0, 2.0]) == [1.0, 2.0]
     @test msg(() -> mutate(t; c = :a => (x -> Union{Int,String}[1, "a", 2]))) ==
         "mutate: a column mixes element types. Got c holds Int64 and String. " *
         "Give the column one element type, for example by converting the values."

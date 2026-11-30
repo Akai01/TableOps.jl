@@ -174,8 +174,9 @@ appearance. Verbs treat a grouped table like this:
 | `rename` | grouped; a renamed group column is renamed in the keys |
 | `relocate` | grouped |
 | `pull` | the column of the parent |
-| `mutate` | grouped; runs per group; a group column cannot be changed |
-| `where`, `distinct`, `slice*` | grouped; run per group |
+| `mutate` | grouped; per group; a group column is protected; numbers combine |
+| `distinct` | grouped; per group; adds the group columns to the picks, keys first |
+| `where`, `slice*` | grouped; run per group |
 | `arrange` | grouped; `by_group = true` sorts by group first |
 | `summarize`, `tally` | a plain `Table` with one row per group |
 | `group_by` | grouped; replaces the grouping |
@@ -428,26 +429,29 @@ end
 # types[g] is the element type of group g's result.
 function _unifytype(verb::Symbol, name::Symbol, types::Vector{Type},
                     gt::Union{GroupedTable,Nothing})::Type
-    S, at, miss = Union{}, 0, false
+    seen, at, miss = Type[], Int[], false
     for (g, T) in enumerate(types)
         miss |= Missing <: T
         U = nonmissingtype(T)
-        U === Union{} && continue
-        if S === Union{}
-            S, at = U, g
-        elseif U !== S
-            _argerror(verb, "a column mixes element types",
-                Text("$name holds $S in group $(_grplabel((gt, at))) and " *
-                     "$U in group $(_grplabel((gt, g)))"),
-                "Give the column one element type, for example by converting the values.")
-        end
+        U === Union{} || _note!(seen, at, U, g)
     end
+    S = _mergetypes(seen)
+    S isa Tuple && _argerror(verb, "a column mixes element types",
+        Text("$name holds $(seen[S[1]]) in group $(_grplabel((gt, at[S[1]]))) and " *
+             "$(seen[S[2]]) in group $(_grplabel((gt, at[S[2]])))"),
+        "Give the column one element type, for example by converting the values.")
     S === Union{} ? Missing : miss ? Union{Missing,S} : S
 end
 
 function _unify(verb::Symbol, name::Symbol, parts::Vector{Vector},
                 gt::GroupedTable)::Vector
     T = _unifytype(verb, name, Type[eltype(p) for p in parts], gt)
+    F = nonmissingtype(T)
+    if F <: AbstractFloat
+        for (g, p) in enumerate(parts)
+            _maybeint(eltype(p)) && _checkexact(verb, name, F, p, (gt, g))
+        end
+    end
     _fillparts(T, parts, getfield(getfield(gt, :index), :starts))
 end
 
@@ -529,11 +533,7 @@ end
 
 function _distinct(gt::GroupedTable, picks::Tuple, keep_all::Bool)::GroupedTable
     t = getfield(gt, :parent)
-    names, kcols = _distinctcols(t, picks)
-    for k in getfield(gt, :keys)
-        k in names || _argerror(:distinct, "a group column is missing from the picks", k,
-            "Pick it too, or call ungroup first.")
-    end
+    names, kcols = _distinctcols(t, picks, getfield(gt, :keys))
     rows = _firstrows(kcols)
     _regroup(gt, _take(keep_all ? t : _newtable(copy(names), kcols), rows), rows)
 end

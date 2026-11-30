@@ -304,10 +304,10 @@ and the value of the first row is kept. A vector or tuple cell holding `-0.0`
 differs from one holding `0.0`. A pick that picks no column is an error, because a
 table without columns has no rows. The result never shares columns with the input.
 
-On a [`GroupedTable`](@ref) the key is the picks, which must include every group
-column, so each group is made distinct on its own; the first row of each key stays,
-in the original order, and the result is grouped. A group column left out of the
-picks is an error.
+On a [`GroupedTable`](@ref) the group columns are added to the picks, first and in
+key order (a group column that is picked appears once, at its key position), so each
+group is made distinct on its own; with no picks all columns are used, in their order.
+The first row of each key stays, in the original order, and the result is grouped.
 
 # Examples
 ```jldoctest
@@ -325,7 +325,7 @@ julia> nrow(d |> distinct())
 
 julia> gt = group_by(Table(; g = ["a", "a", "b"], v = [1, 1, 1]), :g);
 
-julia> pull(distinct(gt, :g, :v), :g)
+julia> pull(distinct(gt, :v), :g)
 2-element Vector{String}:
  "a"
  "b"
@@ -349,10 +349,11 @@ function _distinct(t::Table, picks::Tuple, keep_all::Bool)::Table
     _take(keep_all ? t : _newtable(copy(names), kcols), _firstrows(kcols))
 end
 
-function _distinctcols(t::Table, picks::Tuple)
+function _distinctcols(t::Table, picks::Tuple, keys::Vector{Symbol} = Symbol[])
     names = isempty(picks) ? getfield(t, :names) : _pickall(:distinct, picks, t)
     isempty(names) && _argerror(:distinct, "no columns picked", Text("an empty selection"),
         "Name at least one column, or call distinct(t) for all of them.")
+    isempty(picks) || isempty(keys) || (names = vcat(keys, setdiff(names, keys)))
     names, AbstractVector[_column(t, n, :distinct) for n in names]
 end
 

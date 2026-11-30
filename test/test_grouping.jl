@@ -641,14 +641,11 @@ gx = group_by(tg, :g)
     @test msg(() -> mutate(gx; g = 1)) ==
         "mutate: a group column cannot be changed. Got :g. Changing it would move rows " *
         "between groups; call ungroup first, and group_by again afterwards."
-    @test msg(() -> mutate(gx; z = :x => (x -> sum(x) > 6 ? x : Float64.(x)))) ==
-        "mutate: a column mixes element types. Got z holds Float64 in group g = \"a\" " *
-        "and Int64 in group g = \"b\". Give the column one element type, for example " *
-        "by converting the values."
-    @test msg(() -> mutate(gx; z = :x => (x -> sum(x) > 6 ? Float64.(x) : x))) ==
-        "mutate: a column mixes element types. Got z holds Int64 in group g = \"a\" " *
-        "and Float64 in group g = \"b\". Give the column one element type, for example " *
-        "by converting the values."
+    # Int and Float64 in different groups combine
+    for f in (x -> sum(x) > 6 ? x : Float64.(x), x -> sum(x) > 6 ? Float64.(x) : x)
+        zc = mutate(gx; z = :x => f).z
+        @test zc == [1.0, 2.0, 3.0, 4.0, 5.0] && zc isa Vector{Float64}
+    end
     zf = mutate(gx; z = :x => (x -> sum(x) > 6 ? fill(missing, length(x)) : Float64.(x)))
     @test isequal(zf.z, [missing, 2.0, missing, 4.0, missing])
     @test eltype(zf.z) == Union{Missing,Float64}
@@ -671,10 +668,8 @@ gx = group_by(tg, :g)
     @test msg(() -> mutate(gx; g = :x)) == g4
     @test msg(() -> mutate(gx; g = :x => sum)) == g4
     @test msg(() -> mutate(gx; g = t -> 1)) == g4
-    @test msg(() -> mutate(gx; z = :x => (x -> Any[x[1], 1.0]))) ==
-        "mutate: a column mixes element types. Got z holds Int64 and Float64 in " *
-        "group g = \"a\". Give the column one element type, for example by converting " *
-        "the values."
+    zm = mutate(gx; z = :x => (x -> vcat(Any[x[1]], fill(1.0, length(x) - 1)))).z
+    @test zm == [1.0, 2.0, 1.0, 1.0, 1.0] && zm isa Vector{Float64}
     @test mutate(gx; s = :x => sum, e = t -> t.x .- t.s).e == [-8, -4, -6, -2, -4]
     # a later spec sees an overwritten column, per group
     @test mutate(gx; x = :x => (x -> x .* 2), y = :x => cumsum).y == [2, 4, 8, 12, 18]
@@ -688,10 +683,12 @@ gx = group_by(tg, :g)
     # an earlier group with only missing does not hide a mix
     gq = group_by(Table(; g = ["a", "b", "c"], x = [1, 2, 3]), :g)
     @test msg(() -> mutate(gq; z = :x => (x -> x[1] == 1 ? [missing] :
-        x[1] == 2 ? [1.0] : [1]))) ==
+        x[1] == 2 ? [1.0] : ["c"]))) ==
         "mutate: a column mixes element types. Got z holds Float64 in group g = \"b\" " *
-        "and Int64 in group g = \"c\". Give the column one element type, for example " *
+        "and String in group g = \"c\". Give the column one element type, for example " *
         "by converting the values."
+    zq = mutate(gq; z = :x => (x -> x[1] == 1 ? [missing] : x[1] == 2 ? [1.0] : [1]))
+    @test isequal(zq.z, [missing, 1.0, 1.0]) && eltype(zq.z) == um(Float64)
     # sort = false, a function of the table, a missing key
     gk0 = group_by(Table(; k = um(Int)[missing, 1, missing, 1], v = [1, 2, 3, 4]), :k;
                    sort = false)
@@ -1015,13 +1012,19 @@ end
 
 @testset "mixes element types inside a group" begin
     gq = group_by(Table(; g = ["a", "b"], x = [1, 2]), :g)
-    @test msg(() -> TableOps._groupvec(:mutate, :z, Any[1, 2.0], 2, (gq, 2))) ==
-        "mutate: a column mixes element types. Got z holds Int64 and Float64 in group " *
+    @test TableOps._groupvec(:mutate, :z, Any[1, 2.0], 2, (gq, 2)) == [1.0, 2.0]
+    @test TableOps._groupvec(:mutate, :z, Any[1, 2.0], 2, nothing) isa Vector{Float64}
+    @test msg(() -> TableOps._groupvec(:mutate, :z, Any[1, "s"], 2, (gq, 2))) ==
+        "mutate: a column mixes element types. Got z holds Int64 and String in group " *
         "g = \"b\". Give the column one element type, for example by converting the " *
         "values."
-    @test msg(() -> TableOps._groupvec(:mutate, :z, Any[1, 2.0], 2, nothing)) ==
-        "mutate: a column mixes element types. Got z holds Int64 and Float64. " *
+    @test msg(() -> TableOps._groupvec(:mutate, :z, Any[1, "s"], 2, nothing)) ==
+        "mutate: a column mixes element types. Got z holds Int64 and String. " *
         "Give the column one element type, for example by converting the values."
+    @test msg(() -> TableOps._groupvec(:mutate, :z, Any[2^53 + 1, 2.0], 2, (gq, 2))) ==
+        "mutate: an integer has no exact Float64 value. Got z holds 9007199254740993 in " *
+        "group g = \"b\". Convert the values yourself, or return only integers or only " *
+        "floats. Float64 holds every integer up to 2^53."
     @test msg(() -> mutate(gq; z = :x => (x -> Any[x[1], "s"]))) ==
         "mutate: a column mixes element types. Got z holds Int64 and String in group " *
         "g = \"a\". Give the column one element type, for example by converting the " *
@@ -1029,6 +1032,160 @@ end
     @test msg(() -> mutate(Table(; x = [1]); z = :x => (x -> Any[x[1], "s"]))) ==
         "mutate: a column mixes element types. Got z holds Int64 and String. " *
         "Give the column one element type, for example by converting the values."
+end
+
+@testset "grouped mutate: types combine across groups" begin
+    g2 = group_by(Table(; g = ["a", "b"], x = [1, 2]), :g)
+    g3 = group_by(Table(; g = ["a", "b", "c"], x = [1, 2, 3]), :g)
+    two(a, b) = mutate(g2; z = :x => (x -> x[1] == 1 ? a : b)).z
+    three(a, b, c) = mutate(g3; z = :x => (x -> x[1] == 1 ? a : x[1] == 2 ? b : c)).z
+    err(v, g) = "mutate: an integer has no exact Float64 value. Got " *
+        "z holds $v in group g = \"$g\". Convert the values yourself, or return only " *
+        "integers or only floats. Float64 holds every integer up to 2^53."
+    mixed(S, g1, U, g2) = "mutate: a column mixes element types. Got z holds $S in " *
+        "group g = \"$g1\" and $U in group g = \"$g2\". Give the column one element " *
+        "type, for example by converting the values."
+    # (first group, second group, result type), in both orders
+    cases = ((1, 2.5, Float64), (Int32(1), Float32(2.5), Float64),
+             (Int8(1), 2, Int64), (Int8(1), Int64(2), Int64),
+             (UInt8(1), Int8(-2), Int16), (UInt16(1), Int8(-2), Int32),
+             (UInt32(1), Int64(-2), Int64), (UInt64(1), Int64(-2), Int128),
+             (UInt64(1), Int128(-2), Int128), (UInt64(1), UInt8(2), UInt64),
+             (UInt64(1), 2.5, Float64), (Int128(1), 2.5, Float64),
+             (UInt8(1), Float16(2.5), Float64), (Float32(1), 2.5, Float64),
+             (Float16(1), Float32(2.5), Float32), (Int16(1), Float16(2.5), Float64))
+    for (a, b, T) in cases, (p, q) in ((a, b), (b, a))
+        z = two(p, q)
+        @test eltype(z) === T && z[1] == p && z[2] == q
+    end
+    @test two(1, 2.5) == [1.0, 2.5] && two(2.5, 1) == [2.5, 1.0]
+    z = three(1, 2.5, Int8(3))
+    @test z == [1.0, 2.5, 3.0] && eltype(z) == Float64
+    @test three(Int8(1), Int16(2), Int32(3)) == [1, 2, 3]
+    @test eltype(three(Int8(1), Int16(2), Int32(3))) === Int32
+    @test eltype(three(UInt64(1), UInt8(2), Int8(-3))) === Int128
+    # a vector result and a result in a larger group
+    zv = mutate(group_by(Table(; g = ["a", "a", "b"], x = [1, 2, 3]), :g);
+                z = :x => (x -> length(x) == 2 ? [1, 2] : [2.5])).z
+    @test zv == [1.0, 2.0, 2.5] && zv isa Vector{Float64}
+    # later specs see the combined column, in table order
+    r = mutate(g2; z = :x => (x -> x[1] == 1 ? 1 : 2.5), w = t -> t.z .* 2)
+    @test r.z == [1.0, 2.5] && r.w == [2.0, 5.0] && r.w isa Vector{Float64}
+    zr = mutate(gx; z = :x => (x -> sum(x) > 6 ? x : x ./ 2))
+    @test zr.z == [1.0, 1.0, 3.0, 2.0, 5.0] && zr.z isa Vector{Float64}
+    @test same_table(check_forms_agree(mutate, g2; z = :x => (x -> x[1] == 1 ? 1 : 2.5)),
+                     mutate(g2; z = :x => (x -> x[1] == 1 ? 1.0 : 2.5)))
+    check_grouped_input_unchanged(g -> mutate(g; z = :x => (x -> x[1] == 1 ? 1 : 2.5)), g2)
+    check_concrete_eltypes(r)
+    # missing in one group, an all-missing group
+    @test isequal(three(missing, 1, 2.5), [missing, 1.0, 2.5])
+    @test isequal(three(1, missing, 2.5), [1.0, missing, 2.5])
+    @test isequal(three(1, 2.5, missing), [1.0, 2.5, missing])
+    for z in (three(missing, 1, 2.5), three(1, missing, 2.5), three(1, 2.5, missing))
+        @test eltype(z) == um(Float64)
+    end
+    @test eltype(two(um(Int)[1], 2.5)) == um(Float64) && two(um(Int)[1], 2.5) == [1.0, 2.5]
+    @test eltype(two(1, um(Float32)[2.5])) == um(Float64)
+    @test isequal(three(um(Int8)[missing], Int16(2), Int8(3)), [missing, 2, 3])
+    @test eltype(three(um(Int8)[missing], Int16(2), Int8(3))) == um(Int16)
+    # types that do not combine stay an error naming both groups
+    @test msg(() -> two(true, 1)) == mixed("Bool", "a", "Int64", "b")
+    @test msg(() -> two(1, true)) == mixed("Int64", "a", "Bool", "b")
+    @test msg(() -> two(true, 2.5)) == mixed("Bool", "a", "Float64", "b")
+    @test msg(() -> two("s", 1)) == mixed("String", "a", "Int64", "b")
+    @test msg(() -> two(2.5, "s")) == mixed("Float64", "a", "String", "b")
+    @test msg(() -> two(big(1), 2.5)) == mixed("BigInt", "a", "Float64", "b")
+    @test msg(() -> two(1//2, 1)) == mixed("Rational{Int64}", "a", "Int64", "b")
+    @test msg(() -> two(1, 1//2)) == mixed("Int64", "a", "Rational{Int64}", "b")
+    @test msg(() -> two(big(1.5), 2.5)) == mixed("BigFloat", "a", "Float64", "b")
+    @test msg(() -> two(1 + 2im, 1)) == mixed("Complex{Int64}", "a", "Int64", "b")
+    @test msg(() -> two(π, 1.0)) == mixed(string(typeof(π)), "a", "Float64", "b")
+    @test msg(() -> two(1.0, π)) == mixed("Float64", "a", string(typeof(π)), "b")
+    # combining keeps -0.0 and NaN
+    zn = two(1, -0.0)
+    @test zn == [1.0, 0.0] && !signbit(zn[1]) && signbit(zn[2]) && zn isa Vector{Float64}
+    @test signbit(two(-0.0, Int8(1))[1]) && isequal(two(NaN, 1), [NaN, 1.0])
+    @test isequal(two(1, Float32(NaN)), [1.0, NaN])
+    @test msg(() -> two(UInt128(1), Int8(-2))) == mixed("UInt128", "a", "Int8", "b")
+    @test msg(() -> three(missing, 1, "a")) == mixed("Int64", "b", "String", "c")
+    @test msg(() -> three(missing, 1.5, true)) == mixed("Float64", "b", "Bool", "c")
+    @test msg(() -> three(1, 2.5, "a")) == mixed("Int64", "a", "String", "c")
+    # each message names the type its group holds
+    @test msg(() -> three(Int8(1), Float32(2.5), "a")) == mixed("Int8", "a", "String", "c")
+    @test msg(() -> three(Float32(1), Int8(2), "a")) == mixed("Float32", "a", "String", "c")
+    @test msg(() -> three(Int8(1), UInt8(2), "a")) == mixed("Int8", "a", "String", "c")
+    @test msg(() -> three(UInt8(1), Int8(2), true)) == mixed("UInt8", "a", "Bool", "c")
+    @test msg(() -> three(1.5, "a", Int8(1))) == mixed("Float64", "a", "String", "b")
+    @test three(Int8(1), UInt128(2), Float32(1)) == [1.0, 2.0, 1.0]
+    @test msg(() -> three(Int8(1), UInt128(2), "a")) == mixed("Int8", "a", "String", "c")
+    # the result does not depend on the order of the groups
+    perms = ((1, 2, 3), (1, 3, 2), (2, 1, 3), (2, 3, 1), (3, 1, 2), (3, 2, 1))
+    for p in ((UInt128, Float64, Int8), (Int8, UInt8, Int64), (Float32, Int16, Float16),
+              (UInt64, Int8, Int16), (UInt128, UInt8, Float32), (Int16, UInt32, Float64))
+        rs = [three((p[i](1) for i in q)...) for q in perms]
+        @test all(r -> r == rs[1] && eltype(r) === eltype(rs[1]), rs)
+    end
+    @test eltype(three(UInt128(1), Float64(1), Int8(1))) === Float64
+    @test eltype(three(UInt128(1), Int8(1), Float64(1))) === Float64
+    @test eltype(three(Int8(1), UInt8(1), Int64(1))) === Int64
+    @test eltype(three(Float32(1), Int16(1), Float16(1))) === Float64
+    for q in perms
+        ts = (UInt128, Int8, Int64)
+        @test msg(() -> three((ts[i](1) for i in q)...)) isa String
+    end
+    # an integer needs an exact float value
+    @test two(2^53, 1.5)[1] === 9007199254740992.0 && two(1.5, -2^53)[2] === -2.0^53
+    @test msg(() -> two(2^53 + 1, 1.5)) == err("9007199254740993", "a")
+    @test msg(() -> two(1.5, 2^53 + 1)) == err("9007199254740993", "b")
+    @test msg(() -> two(-2^53 - 1, 1.5)) == err("-9007199254740993", "a")
+    @test msg(() -> two(typemax(Int), 1.5)) == err("9223372036854775807", "a")
+    @test msg(() -> two(UInt64(2)^53 + 1, 1.5)) == err("9007199254740993", "a")
+    @test msg(() -> two(Int128(2)^100 + 1, 1.5)) ==
+        err("1267650600228229401496703205377", "a")
+    @test msg(() -> three(2^53, 2.5, 2^53 + 1)) == err("9007199254740993", "c")
+    @test msg(() -> three(2^53 + 1, missing, 1.5)) == err("9007199254740993", "a")
+    @test msg(() -> three(1.5, 1, 2^53 + 1)) == err("9007199254740993", "c")
+    @test msg(() -> two(Int64(2)^53 + 1, Float32(1.5))) == err("9007199254740993", "a")
+    @test msg(() -> mutate(group_by(Table(; g = ["a", "a", "b"], x = [1, 2, 3]), :g);
+        z = :x => (x -> length(x) == 2 ? [1, 2^53 + 1] : [1.5]))) ==
+        err("9007199254740993", "a")
+    @test two(2^53 + 2, 1.5)[1] === 9007199254740994.0
+    @test two(1.5, UInt64(2)^53 + 2)[2] === 9007199254740994.0
+    @test two(-2^53 - 2, 1.5)[1] === -9007199254740994.0
+    # the values equal the originals at the extremes
+    for (a, b) in ((typemin(Int8), typemax(UInt64)), (typemin(Int64), typemax(UInt64)),
+                   (typemax(Int64), typemax(UInt32)), (typemin(Int32), typemax(Int128)),
+                   (typemin(Int128), typemax(UInt64)), (typemax(UInt64), typemin(Int8)),
+                   (typemin(Int8), typemax(Int8)), (typemin(Int16), typemax(UInt8)),
+                   (typemin(Int32), typemax(UInt16)), (typemin(Int64), typemax(UInt32)),
+                   (typemax(UInt128), typemax(UInt64)), (typemin(Int128), typemax(Int128)),
+                   (typemin(Int16), typemax(Int64)), (typemin(Int64), typemax(Int8)))
+        z = two(a, b)
+        @test z[1] == a && z[2] == b
+        z = two(b, a)
+        @test z[1] == b && z[2] == a
+    end
+    # integers only: no float, no check
+    @test two(2^53 + 1, Int8(1)) == [2^53 + 1, 1] && eltype(two(2^53 + 1, Int8(1))) == Int
+    @test two(2.5, 2.5)[1] == 2.5
+    # Float32 groups do not narrow the Float64 result
+    @test two(Int32(16777217), Float32(1.5))[1] === 16777217.0
+    # one group holding several numbers combines them
+    gs = group_by(Table(; g = ["a", "a", "b"], x = [1, 2, 3]), :g)
+    zs = mutate(gs; z = :x => (x -> length(x) == 2 ? Any[1, 1.5] : Any[Int8(2)])).z
+    @test zs == [1.0, 1.5, 2.0] && zs isa Vector{Float64}
+    @test mutate(gs; z = :x => (x -> length(x) == 2 ? Any[Int8(1), UInt8(2)] : Any[3])).z ==
+        [1, 2, 3]
+    @test msg(() -> mutate(gs; z = :x => (x -> Any[2^53 + 1, 1.5][1:length(x)]))) ==
+        err("9007199254740993", "a")
+    @test msg(() -> mutate(gs; z = :x => (x -> length(x) == 2 ? [1, 2] : Any["s"][1:1]))) ==
+        mixed("Int64", "a", "String", "b")
+    # the engine pieces
+    @test TableOps._unifytype(:mutate, :z, Type[], nothing) === Missing
+    @test TableOps._unifytype(:mutate, :z, Type[Int64, Union{Missing,Float32}], g2) ===
+        Union{Missing,Float64}
+    @test TableOps._unifytype(:mutate, :z, Type[Missing, Int8, UInt8], g3) ===
+        Union{Missing,Int16}
 end
 
 @testset "grouped distinct" begin
@@ -1043,7 +1200,7 @@ end
     r = distinct(gu, :g; keep_all = true)
     @test r isa GroupedTable && r.g == ["a", "b"] && r.v == [1, 1]
     @test ix(r, :codes) == [1, 2] && names(r) == [:g, :v]
-    @test names(distinct(gu, :v, :g)) == [:v, :g]
+    @test names(distinct(gu, :v, :g)) == [:g, :v]
     @test distinct(gu, :v, :g).v == [1, 1, 2]
     @test names(distinct(gu, :g)) == [:g] && distinct(gu, :g).g == ["a", "b"]
     @test names(distinct(gu, :g, :v; keep_all = true)) == [:g, :v]
@@ -1070,24 +1227,60 @@ end
                    :a, :b)
     r = distinct(g2k, :a, :b)
     @test r.a == [1, 1, 2] && r.b == ["x", "y", "x"] && ix(r, :ngroups) == 3
-    @test msg(() -> distinct(g2k, :a, :v)) ==
-        "distinct: a group column is missing from the picks. Got :b. Pick it too, or " *
-        "call ungroup first."
-    @test msg(() -> distinct(g2k, :b, :v)) ==
-        "distinct: a group column is missing from the picks. Got :a. Pick it too, or " *
-        "call ungroup first."
+    # the group columns are added to the picks, keys first
+    for picks in ((:a, :v), (:b, :v), (:v,), (:v, :b), (:b, :v, :a), (:a, :b, :v))
+        r = distinct(g2k, picks...)
+        @test names(r) == [:a, :b, :v] && r.a == [1, 1, 2] && r.b == ["x", "y", "x"]
+        @test r.v == [1, 1, 1] && ix(r, :ngroups) == 3
+    end
+    @test distinct(g2k, :v) isa GroupedTable && gf(distinct(g2k, :v), :keys) == [:a, :b]
+    @test same_table(distinct(g2k, :v), distinct(g2k, :a, :b, :v))
+    # String picks, predicates, except, a predicate key
+    for picks in (("v",), ("a", "v"), (startswith("v"),), (except(:a, :b),),
+                  (of_type(Int), except(:a)), (startswith("b"), :v), ([:v, :b],))
+        r = distinct(g2k, picks...)
+        @test names(r) == [:a, :b, :v] && r.a == [1, 1, 2] && r.b == ["x", "y", "x"]
+        @test r.v == [1, 1, 1] && r isa GroupedTable && ix(r, :ngroups) == 3
+    end
+    @test names(distinct(g2k, startswith("b"))) == [:a, :b]
+    @test names(distinct(g2k, of_type(String))) == [:a, :b]
+    @test names(distinct(gu, startswith("g"))) == [:g] && distinct(gu, startswith("g")).g ==
+        ["a", "b"]
+    @test same_table(distinct(g2k, "v"), distinct(g2k, :v))
+    @test same_table(distinct(g2k, "v"; keep_all = true), distinct(g2k, :a, :b, :v;
+                                                                   keep_all = true))
+    # keys in an order other than the table's
+    gba = group_by(Table(; a = [1, 1, 1, 2], b = ["x", "x", "y", "x"], v = [1, 1, 1, 1]),
+                   :b, :a)
+    @test gf(gba, :keys) == [:b, :a]
+    for picks in ((:v,), (:a, :v), (:v, :a), (:b, :v), (:a, :b, :v), (except(:a, :b),))
+        r = distinct(gba, picks...)
+        @test names(r) == [:b, :a, :v] && r isa GroupedTable && gf(r, :keys) == [:b, :a]
+        @test r.b == ["x", "y", "x"] && r.a == [1, 1, 2] && r.v == [1, 1, 1]
+    end
+    @test names(distinct(gba)) == [:a, :b, :v]
+    @test names(distinct(gba, :a)) == [:b, :a]
     # Unicode and spaced names
     gw = group_by(Table(; 組 = ["a", "b", "a", "a"], var"unit price" = [1, 1, 1, 2]), :組)
     r = distinct(gw)
     @test r.組 == ["a", "b", "a"] && r.var"unit price" == [1, 1, 2]
-    @test msg(() -> distinct(gw, Symbol("unit price"))) ==
-        "distinct: a group column is missing from the picks. Got :組. Pick it too, or " *
-        "call ungroup first."
+    r = distinct(gw, Symbol("unit price"))
+    @test names(r) == [:組, Symbol("unit price")] && r.組 == ["a", "b", "a"]
+    @test r.var"unit price" == [1, 1, 2]
+    # a pick that is not a key: the keys come first
+    r = distinct(gu, :v)
+    @test names(r) == [:g, :v] && r.g == ["a", "b", "b"] && r.v == [1, 1, 2]
+    @test r isa GroupedTable && ix(r, :codes) == [1, 2, 2]
+    r = distinct(gu, :v; keep_all = true)
+    @test names(r) == [:g, :v] && r.g == ["a", "b", "b"] && r.v == [1, 1, 2]
+    # no picks keeps the table's column order
+    gvg = group_by(Table(; v = [1, 1, 2], g = ["a", "a", "a"]), :g)
+    @test names(distinct(gvg)) == [:v, :g] && distinct(gvg).v == [1, 2]
+    @test names(distinct(gvg, :v)) == [:g, :v]
+    # no rows
+    z0 = distinct(group_by(Table(; a = Int[], v = Int[]), :a), :v)
+    @test names(z0) == [:a, :v] && nrow(z0) == 0 && ix(z0, :ngroups) == 0
     # errors
-    @test msg(() -> distinct(gu, :v)) ==
-        "distinct: a group column is missing from the picks. Got :g. Pick it too, or " *
-        "call ungroup first."
-    @test msg(() -> distinct(gu, :v; keep_all = true)) == msg(() -> distinct(gu, :v))
     @test msg(() -> distinct(u; keep_all = 1)) !== nothing
     @test msg(() -> distinct(gu; keep_all = 1)) == msg(() -> distinct(u; keep_all = 1))
     @test msg(() -> distinct(u, :zz)) !== nothing
@@ -1097,6 +1290,7 @@ end
         msg(() -> distinct(u, startswith("zz")))
     # forms, input unchanged, types
     @test same_table(check_forms_agree(distinct, gu, :g, :v), r_all)
+    @test same_table(check_forms_agree(distinct, gu, :v), r_all)
     @test same_table(gu |> distinct(), r_all)
     check_grouped_input_unchanged(g -> distinct(g, :g, :v), gu)
     check_grouped_input_unchanged(g -> distinct(g; keep_all = true), gu)
@@ -1115,6 +1309,7 @@ end
         for kk in ((:k1,), (:k1, :k2))
             gt = group_by(dm, kk...; sort = srt)
             picks = (kk..., :v)
+            @test same_table(distinct(gt, :v), distinct(gt, picks...))
             r = distinct(gt, picks...; keep_all = true)
             seen = Set{Any}(); rows = Int[]
             for i in 1:m

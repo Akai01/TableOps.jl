@@ -14,12 +14,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one group, sorted last; printing shows the number of groups and the keys.
 - `mutate` on a grouped table: each specification runs per group (`:x => cumsum`,
   `name = t -> …`); a result of length 1 is repeated for the group; results of
-  different groups must have the same element type; a group column cannot be
-  changed.
+  different groups must have the same element type, except that fixed-size numbers
+  combine: integers to the wider integer type (a signed and an unsigned type to the
+  smallest signed type that holds both; `UInt128` with a signed type is an error),
+  floats to the wider float, and integers with floats to a float of at least
+  `Float64`; an integer that `Float64` cannot hold exactly (some beyond 2^53) is an
+  error, and so is any other mix (`Bool`, `BigInt`, `Rational`, `Complex`, `String`).
+  A result that mixes numbers inside one group, or in `mutate` on a plain table,
+  combines the same way; a group column cannot be changed.
 - `where` and `distinct` on a grouped table work per group: a condition sees the
   whole group, a function of the table may give one value for the group
   (`where(gt, t -> sum(t.x) > 3)` keeps whole groups), groups left with no rows
-  disappear, and `distinct` needs the group columns among its picks.
+  disappear, and `distinct` adds the group columns to its picks, keys first.
 - `slice`, `slice_head`, `slice_tail`, `slice_min`, `slice_max`, `slice_sample` and
   `arrange` on a grouped table: the slice verbs run per group and return the rows
   group by group; `arrange(...; by_group = true)` orders by group first.
@@ -28,9 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   extension point for fast reductions.
 - `n_distinct` counts distinct values or rows (`missing` is one value, as in
   `distinct`). `summarize` computes `length`, `n_distinct`, `first` and `last`
-  (concrete columns), and for numbers and `Bool` `minimum`, `maximum`, and the `sum`
-  of `Bool` and `Int8`–`Int64`/`UInt8`–`UInt64` in one pass per column; each gives
-  the same value (`isequal`) and type as calling the function on each group. A
+  (concrete columns), `minimum` and `maximum` of `Bool`, `Int8`–`UInt64`, `Float32` and
+  `Float64`, and the `sum` of `Bool` and `Int8`–`Int64`/`UInt8`–`UInt64`, in one pass
+  per column; each gives the same value (`isequal`) and type as calling the function
+  on each group. Results of different groups combine as in `mutate`. A
   floating-point `sum` is the result of calling `sum` on each group's values. A
   function of one column is called once per group on a view of that group's values.
 - `select`, `rename`, `relocate` and `pull` accept a grouped table; `select`
@@ -59,7 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matrix, set, dictionary, table, generator, `skipmissing`, `keys`, `values` or
   other `Base.Iterators` iterator, given as a value or returned by a function,
   is an error, not a constant, and so is `nothing` (use `missing`). A column
-  that mixes element types is an error.
+  that mixes element types is an error, except that fixed-size numbers combine as
+  under grouped `mutate`.
 - `select` (with renaming), `rename`, `relocate` and `pull`, each in table-first
   and pipe form.
 - `each` for elementwise column specifications.

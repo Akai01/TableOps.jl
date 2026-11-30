@@ -150,6 +150,13 @@ once by `group_by`:
 `summarize`, `mutate`, `where`, the `slice_*` verbs and the window helpers reuse
 this index; none recomputes it. `ungroup` returns the parent table.
 
+Verbs keep the groups and their order. A verb that would break the grouping is an
+error naming the fix (`ungroup` first): `select` without a group column, and
+`mutate` of a group column. `rename` of a group column, also `select(new = :g)`,
+renames the key. `distinct` adds the group columns to its picks, keys first, as
+dplyr does. On a grouped table with no rows, `mutate`, `where`, the `slice_*`
+verbs and `arrange` behave as on an ungrouped table with no rows *(own choice)*.
+
 ### `PanelTable`
 
 A table of several time series: a `Table` plus its `id` columns (zero or more;
@@ -347,8 +354,9 @@ Every verb has a documented, deterministic output order.
   that is not the table's (or group's) row count is an error showing both
   lengths *(own choice)*.
 - A `mutate` result with an abstract element type is narrowed to the one
-  concrete type it holds (plus `missing`); a mix of types is an error, stricter
-  than the combine rule below, which is for combining columns. An empty result
+  concrete type it holds (plus `missing`). Results of different number types,
+  from different groups or within one result, combine by the combine rule below;
+  any other mix is an error naming both groups. An empty result
   with no concrete type becomes a `Vector{Missing}` *(own choice)*.
 - In `summarize`, each result must be a single value per group; otherwise the
   error suggests `mutate`. `summarize` returns an ungrouped `Table` (a
@@ -360,9 +368,20 @@ Every verb has a documented, deterministic output order.
   and the group and suggests `init =`.
 - No silent type conversions. Combining columns (`bind_rows`, `pivot_longer`,
   joins, `case_when`, `replace_missing`) follows one rule *(own choice)*:
-  - integers combine to the wider integer type;
+  - integers combine to the wider integer type; a signed and an unsigned type
+    combine to the smallest signed type that holds both, else it is an error
+    (`UInt64` with `Int64` gives `Int128`; `UInt128` with a signed type is an
+    error) *(own choice)*;
+  - floats combine to the wider float;
   - integers and floats combine to a float of at least `Float64`
-    (`Int64` with `Float32` gives `Float64`, not `Float32`);
+    (`Int64` with `Float32` gives `Float64`, not `Float32`); an integer that
+    has no exact value in that float is an error *(own choice)*;
+  - only the fixed-size numbers combine: `Int8`–`Int128`, `UInt8`–`UInt128`,
+    `Float16`, `Float32`, `Float64`; `BigInt`, `BigFloat`, `Rational`, `Complex`
+    and `Irrational` do not combine with other types (an error) *(own choice)*;
+  - with a float present, every integer goes to the float, even a signed and
+    unsigned pair that would not combine on its own (`UInt128`, `Int8` and
+    `Float64` give `Float64`, each value checked for exactness) *(own choice)*;
   - `Bool` does not combine with numbers;
   - any other mix (a `String` with an `Int`, say) is an error naming the column
     and both types.
