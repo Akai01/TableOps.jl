@@ -6,6 +6,15 @@ struct ColSpec{F,C<:Tuple}
     calls::C
 end
 
+# A zero-column spec: a function of the number of rows.
+struct _RowsFn{F} <: Function
+    f::F
+end
+(r::_RowsFn)(n::Int) = r.f(n)
+
+# The functions a spec calls; a macro spec has them.
+_calls(f) = ()
+
 struct Each{F}
     f::F
 end
@@ -72,7 +81,7 @@ function _spec(verb::Symbol, name::Symbol, x::Pair)
         "the right side of => must be a function or each(f)", x.second,
         "Write :a => f, where f takes whole columns, " *
         "or :a => each(f) to apply f to each element.")
-    ColSpec(name, inputs, x.second, ())
+    ColSpec(name, inputs, x.second, _calls(x.second))
 end
 
 function _spec(verb::Symbol, name::Symbol, x)
@@ -114,6 +123,10 @@ _badinputs(verb::Symbol, x) = _argerror(verb,
     "Write :a => f or [:a, :b] => f.")
 
 function _run(s::ColSpec, t::Table, verb::Symbol)
-    isempty(s.inputs) && return s.f isa Returns ? s.f(nothing) : s.f(t)
+    if isempty(s.inputs)
+        s.f isa Returns && return s.f(nothing)
+        s.f isa _RowsFn && return s.f(nrow(t))
+        return s.f(t)
+    end
     s.f(AbstractVector[_column(t, c, verb) for c in s.inputs]...)
 end

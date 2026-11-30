@@ -277,6 +277,7 @@ function _reduce1(f::F, col::AbstractVector, gi::GroupIndex, name::Symbol,
 end
 
 function _summaryvec(s::ColSpec, base::Table, gi::GroupIndex, gt)::Vector
+    isempty(s.inputs) && s.f isa _RowsFn{typeof(identity)} && return diff(gi.starts)
     if length(s.inputs) == 1
         col = _column(base, s.inputs[1], :summarize)
         r = _fastvec(s, col, gi, gt)

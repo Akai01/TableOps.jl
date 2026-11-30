@@ -442,7 +442,7 @@ end
 # A function of the table needs every column.
 function _needed(s::ColSpec, t::Table)::Vector{Symbol}
     isempty(s.inputs) || return unique(s.inputs)
-    s.f isa Returns ? Symbol[] : copy(getfield(t, :names))
+    s.f isa Union{Returns,_RowsFn} ? Symbol[] : copy(getfield(t, :names))
 end
 
 # The group columns, from the first row of each group.
@@ -459,7 +459,11 @@ function _window(st::Table, a::Int, b::Int)::Table
 end
 
 function _rungroup(s::ColSpec, st::Table, a::Int, b::Int, verb::Symbol)
-    isempty(s.inputs) && return s.f isa Returns ? s.f(nothing) : s.f(_window(st, a, b))
+    if isempty(s.inputs)
+        s.f isa Returns && return s.f(nothing)
+        s.f isa _RowsFn && return s.f(b - a + 1)
+        return s.f(_window(st, a, b))
+    end
     s.f(AbstractVector[view(_column(st, c, verb), a:b) for c in s.inputs]...)
 end
 

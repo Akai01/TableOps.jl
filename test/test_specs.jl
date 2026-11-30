@@ -152,3 +152,106 @@ end
     @test msg(() -> S(:mutate, (), empty)) == "mutate: " * gave
     @test msg(() -> S(:where, (), empty)) == "where: " * gave
 end
+
+@testset "_RowsFn" begin
+    R = TableOps._RowsFn
+    t = Table(; g = ["b", "a", "b"], x = [1, 2, 3])
+    gt = group_by(t, :g)
+    sp(v) = TableOps._specs(:summarize, (), (; n = v))[1]
+    s1 = TableOps._specs(:mutate, (), (; c = R(identity)))[1]
+    @test TableOps._run(s1, t, :mutate) == 3
+    @test TableOps._needed(sp(R(identity)), t) == Symbol[]
+    @test summarize(gt; n = R(identity)).n == [1, 2]
+    @test summarize(t; n = R(identity)).n == [3]
+    @test summarize(Table(; x = Int[]); n = R(identity)).n == [0]
+    @test summarize(Table(); n = R(identity)).n == [0]
+    @test eltype(summarize(gt; n = R(identity)).n) == Int
+    @test summarize(gt; n = R(n -> n * 10)).n == [10, 20]
+    @test summarize(gt; n = R(identity)).n == tally(gt).n
+    @test mutate(gt; k = R(identity)).k == [2, 1, 2]
+    @test mutate(t; k = R(identity)).k == [3, 3, 3]
+    @test where(gt, R(n -> n > 1)).x == [1, 3]
+    @test where(t, R(n -> n > 5)).x == Int[]
+    @test (gt |> summarize(n = R(identity))).n == [1, 2]
+    @test where(R(n -> n > 1))(gt) isa GroupedTable
+    @test TableOps._calls(R(identity)) == ()
+end
+
+@testset "_calls" begin
+    f = (x -> x)
+    @test TableOps._calls(f) == ()
+    @test TableOps._specs(:mutate, (), (; c = :x => sum))[1].calls == ()
+    @test TableOps._specs(:mutate, (), (; c = :x))[1].calls == ()
+end
+
+@testset "_RowsFn: edge cases" begin
+    R = TableOps._RowsFn
+    t = Table(; g = ["b", "a", "b"], x = [1, 2, 3])
+    gt = group_by(t, :g)
+    # a spec with input columns is not the row count
+    @test_throws MethodError summarize(gt; n = :x => R(identity))
+    @test_throws MethodError mutate(t; n = :x => R(identity))
+    # no groups: no rows
+    ge = group_by(Table(; g = Int[], x = Int[]), :g)
+    r = summarize(ge; n = R(identity))
+    @test r.n == Int[] && eltype(r.n) == Int
+    @test nrow(mutate(ge; k = R(identity))) == 0
+    @test nrow(where(ge, R(n -> n > 1))) == 0
+    # no rows and no columns
+    for e in (Table(; x = Int[]), Table())
+        @test summarize(e; n = R(identity)).n == [0]
+        @test nrow(mutate(e; k = R(identity))) == 0
+        @test nrow(where(e, R(n -> n > 1))) == 0
+    end
+    @test where(Table(), R(n -> n > 1)) isa Table
+    # one row; one group of three rows
+    one = Table(; g = ["a"], x = [7])
+    @test summarize(one; n = R(identity)).n == [1]
+    @test mutate(one; k = R(identity)).k == [1]
+    @test where(one, R(n -> n == 1)).x == [7]
+    @test where(one, R(n -> n > 1)).x == Int[]
+    g1 = group_by(Table(; g = [1, 1, 1], x = [4, 5, 6]), :g)
+    @test summarize(g1; n = R(identity)).n == [3]
+    @test mutate(g1; k = R(identity)).k == [3, 3, 3]
+    @test where(g1, R(n -> n == 3)).x == [4, 5, 6]
+    @test where(g1, R(n -> n > 3)).x == Int[]
+    # missing drops every row
+    @test where(t, R(n -> missing)).x == Int[]
+    @test where(gt, R(n -> missing)).x == Int[]
+    # the input is unchanged
+    cols = copy(getfield(t, :columns))
+    summarize(gt; n = R(identity)); mutate(t; k = R(identity)); where(t, R(n -> n > 1))
+    @test all(getfield(t, :columns)[i] === cols[i] for i in eachindex(cols))
+    @test t.x == [1, 2, 3] && t.g == ["b", "a", "b"]
+    # concrete element types
+    @test typeof(summarize(gt; n = R(identity)).n) == Vector{Int}
+    @test typeof(mutate(t; k = R(identity)).k) == Vector{Int}
+    @test typeof(mutate(gt; k = R(identity)).k) == Vector{Int}
+    @test typeof(summarize(gt; n = R(n -> n / 2)).n) == Vector{Float64}
+    @test summarize(gt; n = R(n -> n / 2)).n == [0.5, 1.0]
+    @test typeof(mutate(t; k = R(n -> n / 2)).k) == Vector{Float64}
+    # _summaryvec is declared ::Vector, so @inferred cannot hold
+    spec = TableOps._specs(:summarize, (), (; n = R(identity)))[1]
+    base, gi = getfield(gt, :parent), getfield(gt, :index)
+    sv = TableOps._summaryvec(spec, base, gi, gt)
+    @test sv == [1, 2] && typeof(sv) == Vector{Int}
+    # errors
+    nmsg(v) = "$v: a function returned nothing for k. Got nothing. " *
+        "Return a value; use missing for an absent one."
+    @test msg(() -> mutate(t; k = R(n -> nothing))) == nmsg("mutate")
+    @test msg(() -> mutate(gt; k = R(n -> nothing))) == nmsg("mutate")
+    @test msg(() -> summarize(gt; k = R(n -> nothing))) == nmsg("summarize")
+    @test msg(() -> summarize(t; k = R(n -> nothing))) == nmsg("summarize")
+    gcols = copy(getfield(getfield(gt, :parent), :columns))
+    mutate(gt; k = R(identity)); where(gt, R(n -> n > 1))
+    @test all(getfield(getfield(gt, :parent), :columns)[i] === gcols[i]
+        for i in eachindex(gcols))
+    @test typeof(mutate(gt; k = R(n -> n / 2)).k) == Vector{Float64}
+    @test msg(() -> where(t, R(n -> [true, false]))) ==
+        "where: a condition has the wrong length. Got condition 1 has 2 rows, the " *
+        "table has 3. Return one true or false per row, or a single one for every row."
+    @test msg(() -> where(gt, R(n -> [true, false]))) ==
+        "where: a condition has the wrong length. Got condition 1 has 2 rows, the " *
+        "group g = \"a\" has 1. Return one true or false per row, or a single one for " *
+        "every row."
+end
