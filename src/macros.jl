@@ -458,6 +458,10 @@ end
 # A call that tests one value is checked when it runs (D20).
 function _trapexpr(e::Expr, bound::Set{Symbol}, ctx::_Ctx)
     f, args = e.args[1], e.args[2:end]
+    if f === :|> && length(args) == 2 && _ispath(args[2]) && !(_root(args[2]) in bound)
+        t = _trapexpr(Expr(:call, args[2], args[1]), bound, ctx)
+        t === nothing || return t
+    end
     op = _identname(f, bound)
     new() = [_rw(a, bound, ctx) for a in args]
     op === nothing || return _identtrap(op, args, new, ctx)
@@ -1211,9 +1215,9 @@ or the whole group (`true` and `false` keep every row or none). On a grouped tab
 condition on columns may give one value per group too: `@where(g, sum(revenue) > 10)`
 keeps whole groups, as SQL `HAVING` does; on a table without groups it is an error. The
 function form `where` has no such rule: it takes one value per row, and
-`t -> sum(t.x) > 3` is its HAVING. A first condition that names no
-column and returns a table is the table (see [`@select`](@ref)), and so is a call of a
-TableOps function that returns a table, such as `group_by(t, :g)`; for any other call write
+`t -> sum(t.x) > 3` is its HAVING. A first condition that contains no bare name
+and returns a table is the table (see [`@select`](@ref)), and so is a call of a TableOps
+function that returns a table, such as `group_by(t, :g)`; for any other call write
 `\$(f(x))` or pipe. In a stored pipe a first condition that is a table is evaluated when
 the pipe is built, the other conditions each time it is applied.
 

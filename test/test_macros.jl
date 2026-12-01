@@ -2001,6 +2001,29 @@ end
     allmiss = Table(; x = [missing, missing])
     @test msg(() -> @mutate(allmiss, j = x === missing)) ==
         wc("mutate", "x === missing", "ismissing.(x)")
+    # the pipe form is the same call
+    @test msg(() -> @mutate(m, j = x |> ismissing)) ==
+        wc("mutate", "ismissing(x)", "ismissing.(x)")
+    @test msg(() -> @mutate(m, j = x |> Base.ismissing)) ==
+        wc("mutate", "Base.ismissing(x)", "Base.ismissing.(x)")
+    @test msg(() -> @mutate(m, j = y |> iszero)) == wc("mutate", "iszero(y)", "iszero.(y)")
+    @test msg(() -> @mutate(m, j = x |> isnothing)) ==
+        wc("mutate", "isnothing(x)", "isnothing.(x)")
+    @test msg(() -> @mutate(m, j = (x + 1) |> ismissing)) ==
+        wc("mutate", "ismissing(x + 1)", "ismissing.(x + 1)")
+    @test msg(() -> m |> @mutate(j = x |> ismissing)) ==
+        wc("mutate", "ismissing(x)", "ismissing.(x)")
+    gm = group_by(Table(; g = ["a", "a", "b"], x = [1, 2, missing]), :g)
+    @test msg(() -> @where(gm, !(x |> ismissing))) ==
+        wc("where", "ismissing(x)", "ismissing.(x)")
+    @test msg(() -> @where(gm, x |> ismissing)) ==
+        wc("where", "ismissing(x)", "ismissing.(x)")
+    # elementwise, a scalar and a lambda parameter are fine
+    @test @mutate(m, j = x .|> ismissing).j == [false, true, false]
+    @test @mutate(m, j = sum(y) |> ismissing).j == [false, false, false]
+    @test @mutate(m, j = map(w -> w |> ismissing, x)).j == [false, true, false]
+    @test @mutate(m, j = x |> sum |> ismissing).j == [true, true, true]
+    @test @where(gm, !(sum(x) |> ismissing)).g == ["a", "a"]
 end
 
 @testset "shadowing, dollar, locals" begin

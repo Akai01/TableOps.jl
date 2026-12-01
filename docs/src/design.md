@@ -325,8 +325,11 @@ bind_rows(ts...; id = nothing)           bind_cols(ts...)
   `.!ismissing.(x)`. `x ≈ y` and `x ≉ y` are dotted like the other comparison
   operators. The check looks at the values when the code runs, outside nested
   lambdas and comprehensions; to compare two whole vectors on purpose, call a
-  function of your own. The list was found by calling the `is…` functions of
-  Base on whole vectors *(own choice)*.
+  function of your own. Only direct calls and `x |> f` are checked: an indirect
+  form (a curried `isequal(v)(x)` or `in(s)(x)`, a composition `(ismissing ∘
+  identity)(x)`, a lambda `x |> (v -> ismissing(v))`, a variable holding the
+  function) passes unseen and gives one value for the column. The list was found
+  by calling the `is…` functions of Base on whole vectors *(own choice)*.
 - An expression must not change its input in place: `x .= …`, `x .+= …`, `x[i] =
   …`, `x.f = …` and calls of functions whose name ends in `!` (`sort!(x)`,
   `push!(x, 1)`, `x |> sort!`) on a column or variable name are errors (the
@@ -351,8 +354,9 @@ bind_rows(ts...; id = nothing)           bind_cols(ts...)
   an error *(own choice)*.
 - Questions about a whole column are allowed and give one value for the column:
   `isempty`, `issorted`, `isperm`, `allunique`, `isdisjoint`, `issetequal`,
-  `issubset` (and `⊆ ⊇ ⊈ ⊉ ⊊ ⊋`), `∋ ∌`, `all`, `any`, `isassigned`,
-  `isdefined`. `isempty(x)` of a string column asks whether the column has no
+  `issubset` (and `⊆ ⊇ ⊈ ⊉ ⊊ ⊋`), `∋ ∌`, `all`, `any`, `allequal`,
+  `isassigned`, `isdefined`. `isempty(x)` of a string column asks whether the
+  column has no
   rows; write `isempty.(x)` to test each string.
 - A spec that names no column (`k * 2`, `rand()`, `sum($v)`) is computed once
   for the whole table, not per group: `rand()` in a grouped `@mutate` is the
@@ -364,7 +368,9 @@ bind_rows(ts...; id = nothing)           bind_cols(ts...)
   an escape.
 - A Symbol that is a whole specification is the column of that name, as `name =
   :y` is in the function form: `y = :x`, and `y = k` or `y = $k` with `k = :x`,
-  and `y = $(:x)`, all copy the column `x`. Inside a larger expression `$(:x)`
+  and `y = $(:x)`, all copy the column `x`. (In `@where`, write `:y`: a variable
+  holding a Symbol is an error there, "a condition must give true, false or
+  missing. Got … :y of type Symbol".) Inside a larger expression `$(:x)`
   is the Symbol itself, a value.
 - A variable is seen where the macro call runs: a name that a function assigns
   only later, or on a branch not taken, is not defined there, so it is the error
@@ -406,13 +412,15 @@ bind_rows(ts...; id = nothing)           bind_cols(ts...)
   returns a table (`@select(load(), store)` works like `@select(load(),
   :store)`, for every verb), both decided when the code runs. In `@mutate` and
   `@summarize` any unnamed first expression that is not a bare name is the
-  table. In `@where` a first condition that names no column and whose value is a
-  table is the table, and so is a call of a TableOps function that returns a table
+  table. In `@where` a first condition that contains no bare name and whose
+  value is a table is the table, and so is a call of a TableOps function that
+  returns a table
   (`@where(group_by(t, :g), sum(x) > 1)`; `Table`, `as_table` and the verbs, not
   `pull`), decided when the macro expands; for any other call write
   `$(f(x))` or pipe. Otherwise every argument is a column or a value, and the
   macro returns the pipe form, a function of a table. In a stored pipe (`p =
-  @where(flag(), revenue > 1)`) such a column-free first condition is evaluated
+  @where(flag(), revenue > 1)`) such a first condition without a bare name is
+  evaluated
   once, when the pipe is built; the other conditions are evaluated for each
   table the pipe is applied to. If a variable holding a table has the same name
   as a column the user means, `:name` forces the column.
