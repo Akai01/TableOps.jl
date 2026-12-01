@@ -18,8 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   drops whole groups, as SQL `HAVING`; the function form `where` needs `t -> sum(t.x) > 10`
   for that.
 - Macros `@arrange`, `@distinct`, `@slice`, `@slice_head`, `@slice_tail`, `@slice_min`,
-  `@slice_max`, `@slice_sample`, `@group_by`, `@ungroup` and `@tally` with bare column
-  names; keyword values (`n`, `rng`, `name`, ...) are ordinary Julia values.
+  `@slice_max`, `@slice_sample`, `@group_by`, `@ungroup`, `@summarize`, `@summarise` and
+  `@tally` with bare column names; keyword values (`n`, `rng`, `name`, ...) are ordinary
+  Julia values.
 - In a macro, a first argument that is a table when the code runs is the table, also a
   call that returns one (`@select(load(), store)`); `pull()`, `slice()`, `slice_min()` and
   `slice_max()` without their argument are an `ArgumentError`.

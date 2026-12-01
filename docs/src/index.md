@@ -91,5 +91,7 @@ forces the variable, `:name` the column.
 @slice_sample
 @group_by
 @ungroup
+@summarize
+@summarise
 @tally
 ```

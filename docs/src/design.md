@@ -385,7 +385,9 @@ bind_rows(ts...; id = nothing)           bind_cols(ts...)
   (`n`, `by_group`, `sort`, `keep_all`, `with_ties`, `rng`, `replace`, `name`)
   are always Julia values, never column names.
 - In `@mutate`, a later specification sees the columns made by the earlier ones;
-  `@summarize` specifications are independent.
+  `@summarize` specifications are independent, so a bare name that is the name of an
+  earlier specification there is an error (write `:a` for the column or `$a` for the
+  variable) *(own choice)*.
 - `sum(revenue)` of one column is the function form `:revenue => sum` (the fast
   reductions apply); `n()` is the number of rows of the group, without reading a
   column. A lambda (`name = t -> …`, or a whole `@where` condition `t -> …`) or

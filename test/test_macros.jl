@@ -1919,6 +1919,8 @@ end
     @test msg(() -> @where(m, ismissing(x))) == wc("where", "ismissing(x)", "ismissing.(x)")
     @test msg(() -> @where(m, !ismissing(x))) ==
         wc("where", "ismissing(x)", "ismissing.(x)")
+    @test msg(() -> @summarize(m, c = sum(ismissing(x)))) ==
+        wc("summarize", "ismissing(x)", "ismissing.(x)")
     @test msg(() -> @mutate(group_by(m, :y), j = ismissing(x))) ==
         wc("mutate", "ismissing(x)", "ismissing.(x)")
     # a column made by an earlier specification counts too
@@ -2040,6 +2042,7 @@ end
     # a column whose name is a Julia function
     c = Table(; sum = [1, 2], count = [3, 4])
     @test @mutate(c, v = sum + count).v == [4, 6]
+    @test @summarize(c, v = sum(count)).v == [7]
 end
 
 @testset "rows: arrange distinct slice" begin
@@ -2213,4 +2216,96 @@ end
     flag = false
     @test nrow(@where(dt, flag)) == 0
     @test msg(() -> dt |> @where(true)) == msg(() -> dt |> where(true))
+end
+
+@testset "@summarize" begin
+    y = @check_macro(summarize(gt; total = :revenue => sum),
+                     @summarize(gt, total = sum(revenue)))
+    @test y.store == ["A", "B"] && y.total == [30.0, 5.0]
+    @check_macro(summarize(gt; total = :revenue => sum),
+                 @summarise(gt, total = sum(revenue)))
+    @check_macro(summarize(gt; n = t -> nrow(t)), @summarize(gt, n = n()))
+    @check_macro(summarize(gt; m = :revenue => maximum, f = :date => first,
+                           l = :date => last),
+                 @summarize(gt, m = maximum(revenue), f = first(date), l = last(date)))
+    @check_macro(summarize(gt; s = :revenue => (r -> sum(r) / length(r))),
+                 @summarize(gt, s = sum(revenue) / n()))
+    @check_macro(summarize(gt; s = [:revenue, :date] => ((r, d) -> sum(r .* d))),
+                 @summarize(gt, s = sum(revenue * date)))
+    @check_macro(summarize(gt; d = :date => n_distinct),
+                 @summarize(gt, d = n_distinct(date)))
+    @check_macro(summarize(dt; total = :revenue => sum, n = t -> nrow(t)),
+                 @summarize(dt, total = sum(revenue), n = n()))
+    @check_macro(summarize(gt; total = :revenue => sum, n = t -> nrow(t)),
+                 @summarize(gt, total = sum(revenue), n = n()))
+    @test @summarize(gt, n = n()).n == [2, 1]
+    @test eltype(@summarize(gt, n = n()).n) == Int
+    k = 2
+    @test @summarize(gt, v = sum(revenue) * k).v == [60.0, 10.0]
+    @test @summarize(gt, v = k).v == [2, 2]
+    @test @summarize(gt, v = sum(k)).v == [2, 2]
+    @test @summarize(dt, v = n() * k).v == [6]
+    @test @summarize(gt, v = n() * k).v == [4, 2]
+    # missing values propagate; skipmissing is written by the user
+    m = Table(; g = [1, 1, 2], x = [1.0, missing, 3.0])
+    mg = group_by(m, :g)
+    @test isequal(@summarize(mg, s = sum(x)).s, [missing, 3.0])
+    @test @summarize(mg, s = sum(skipmissing(x))).s == [1.0, 3.0]
+    # the one-column fast path is used (and nothing else)
+    cnt(v) = length(v)
+    TableOps.grouped_reduce(::typeof(cnt), col::AbstractVector, gi::TableOps.GroupIndex) =
+        fill(-1, gi.ngroups)
+    @test @summarize(gt, c = cnt(revenue)).c == [-1, -1]
+    @test @summarize(gt, c = cnt(revenue) + 0).c == [2, 1]
+    @test @summarize(dt, c = cnt(revenue)).c == [-1]
+    # no rows
+    e = Table(; g = Int[], x = Float64[])
+    @test @summarize(e, n = n(), s = sum(x)) |> t -> (t.n, t.s) == ([0], [0.0])
+    ge = group_by(e, :g)
+    @test nrow(@summarize(ge, n = n(), s = sum(x))) == 0
+    @test @tally(e).n == [0]
+    # no columns
+    @test (Table() |> @summarize(n = n())).n == [0]
+    # a specification needs a name
+    x3 = "@summarize: a specification needs a name. Got sum(revenue). " *
+        "Write name = sum(revenue). If it is the table, pipe it: " *
+        "sum(revenue) |> @summarize(name = ...)."
+    @test msg(() -> macroexpand(@__MODULE__, :(@summarize(dt, sum(revenue))))) == x3
+    @test msg(() -> macroexpand(@__MODULE__,
+        :(@summarize(dt, total = sum(revenue), sum(revenue))))) == x3
+    # an unnamed first expression is the table
+    @test_throws UndefVarError dt |> @summarize(sum(revenue))
+    # n() on two keys
+    t2 = Table(; a = [1, 1, 2, 2, 2], b = ["x", "y", "x", "x", "y"], v = [1, 2, 3, 4, 5])
+    r2 = @summarize(group_by(t2, :a, :b), n = n(), s = sum(v), m = n() * 10)
+    @test r2.a == [1, 1, 2, 2] && r2.b == ["x", "y", "x", "y"]
+    @test r2.n == [1, 1, 2, 1] && r2.s == [1, 2, 7, 5] && r2.m == [10, 10, 20, 10]
+    # a specification does not read an earlier one
+    er(a) = "@summarize: a specification reads an earlier specification. Got $a. " *
+        "Specifications are independent, so a bare name cannot read that result. " *
+        "Write :$a for the column $a, \$$a for the variable $a, or compute it again."
+    @test msg(() -> macroexpand(@__MODULE__,
+        :(@summarize(gt, a = sum(revenue), b = a)))) == er("a")
+    @test msg(() -> macroexpand(@__MODULE__,
+        :(@summarize(a = sum(revenue), b = sum(x) + a)))) == er("a")
+    @test msg(() -> macroexpand(@__MODULE__,
+        :(@summarize(gt; a = sum(revenue), c = 1, b = sum(a * 2))))) == er("a")
+    @test msg(() -> macroexpand(@__MODULE__,
+        :(@summarize(gt, a = sum(revenue), b = a)))) == msg(() -> macroexpand(@__MODULE__,
+        :(gt |> @summarize(a = sum(revenue), b = a))))
+    a = 100
+    @test @summarize(gt, a = sum(revenue), b = $a).b == [100, 100]
+    @test (gt |> @summarize(a = sum(revenue), b = $a)).b == [100, 100]
+    ta = Table(; g = [1, 1, 2], a = [1.0, 2.0, 3.0])
+    ra = @summarize(group_by(ta, :g), a = sum(a), b = sum(:a))
+    @test ra.a == [3.0, 3.0] && ra.b == [3.0, 3.0]
+    # its own name, a lambda parameter, n and a keyword name are not earlier readings
+    @test @summarize(dt, revenue = sum(revenue)).revenue == [35.0]
+    @test @summarize(gt, a = sum(revenue), b = sum(map(a -> a * 2, revenue))).b ==
+        [60.0, 10.0]
+    @test @summarize(gt, n = n(), m = n() * 2).m == [4, 2]
+    @test @summarize(gt, digits = 1, b = round(sum(revenue) / 3; digits = 2)).b ==
+        [10.0, 1.67]
+    # mutate is sequential
+    @test @mutate(dt, a = revenue * 2, b = a + 1).b == [21.0, 41.0, 11.0]
 end

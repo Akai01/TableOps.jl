@@ -947,6 +947,23 @@ function _nofn(e)
     foreach(_nofn, e.args)
 end
 
+# A summarize spec may not read an earlier one.
+function _noearlier(verb::Symbol, kws)
+    for (i, (_, e)) in enumerate(kws)
+        (e isa Expr || e isa Symbol) && !Meta.isexpr(e, :->) || continue
+        Meta.isexpr(e, :call, 3) && e.args[1] === :(=>) && continue
+        ctx = _Ctx(_macroname(verb))
+        _rw(e, Set{Symbol}(), ctx)
+        for n in ctx.names, j in 1:i-1
+            n === kws[j].first && _argerror(_macroname(verb),
+                "a specification reads an earlier specification", Text(string(n)),
+                "Specifications are independent, so a bare name cannot read that " *
+                "result. Write :$n for the column $n, \$$n for the variable $n, " *
+                "or compute it again.")
+        end
+    end
+end
+
 function _expand(verb::Symbol, args)
     pmode, kmode = _MODES[verb]
     pos, kws = _split(verb, args)
@@ -963,6 +980,7 @@ function _expand(verb::Symbol, args)
                 "$x |> @$verb(name = ...).")
         end
     end
+    verb === :summarize && _noearlier(verb, kws)
     p = Expr(:tuple, (_recipe(pmode, verb, x) for x in pos)...)
     kn = Expr(:tuple, (QuoteNode(k) for (k, _) in kws)...)
     kv = Expr(:tuple, (_recipe(kmode, verb, v) for (_, v) in kws)...)
@@ -1406,6 +1424,48 @@ true
 ```
 """
 macro ungroup(args...) _expand(:ungroup, args) end
+"""
+    @summarize(t, name = expression, ...)
+    t |> @summarize(name = expression, ...)
+    @summarise(...)
+
+[`summarize`](@ref) with bare column names. `sum(revenue)` of one column is the function
+form `:revenue => sum`, so the fast reductions of [`grouped_reduce`](@ref) apply; any other
+expression is a function of exactly the columns it names. `n()` is the number of rows of the
+group (the number of rows of the table when it is not grouped), without reading a column.
+Every result must be one value per group; see [`@mutate`](@ref) for how an expression is
+read. A specification needs a name: `@summarize(t, sum(x))` is an error, and
+`t |> @summarize(sum(x))` takes `sum(x)` as the table. Specifications are independent: a
+name of an earlier specification is an error; write `:a` or `\$a`.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> t = Table(; store = ["A", "A", "B"], revenue = [10.0, 20.0, 5.0]);
+
+julia> r = t |> @group_by(store) |> @summarize(total = sum(revenue), n = n());
+
+julia> r.store, r.total, r.n
+(["A", "B"], [30.0, 5.0], [2, 1])
+```
+"""
+macro summarize(args...) _expand(:summarize, args) end
+"""
+    @summarise(t, name = expression, ...)
+
+The same as [`@summarize`](@ref).
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> @summarise(Table(; x = [1, 2, 3]), total = sum(x)).total
+1-element Vector{Int64}:
+ 6
+```
+"""
+macro summarise(args...) _expand(:summarize, args) end
 """
     @tally(t, picks...; name = :n)
     t |> @tally(picks...; name = :n)
