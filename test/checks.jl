@@ -70,3 +70,18 @@ function check_grouped_input_unchanged(f, gt)
     @test map(n -> getfield(ix, n), (:codes, :perm, :starts)) == saved
     return y
 end
+
+# Both macro forms must give the expected table.
+macro check_macro(expected, call)
+    Meta.isexpr(call, :macrocall) || error("@check_macro needs a macro call")
+    args = call.args[3:end]
+    params = [a for a in args if Meta.isexpr(a, :parameters)]
+    rest = [a for a in args if !Meta.isexpr(a, :parameters)]
+    pipe = Expr(:macrocall, call.args[1], call.args[2], params..., rest[2:end]...)
+    quote
+        y = $(esc(call))
+        @test same_table(y, $(esc(expected)))
+        @test same_table($(esc(rest[1])) |> $(esc(pipe)), y)
+        y
+    end
+end

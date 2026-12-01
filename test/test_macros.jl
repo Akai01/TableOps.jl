@@ -1666,3 +1666,70 @@ end
     @test ex(:(begin s = 1; c ? s : x end)) === nothing
     @test @specof(t, :mutate, begin a = 1; b = 2; true ? a : b end) == 1
 end
+
+@testset "@check_macro" begin
+    dt = Table(; a = [1, 2])
+    y = @check_macro(select(dt, :a), @select(dt, a))
+    @test y isa Table
+    y = @check_macro(select(dt, :a; b = :a), @select(dt, a; b = a))
+    @test names(y) == [:a, :b]
+    y = @check_macro(select(dt, :a; b = :a), @select(dt, a, b = a))
+    @test names(y) == [:a, :b]
+end
+
+dt = Table(; store = ["A", "A", "B"], date = [1, 2, 1], revenue = [10.0, 20.0, 5.0])
+
+@testset "@select, @rename, @relocate, @pull" begin
+    y = @check_macro(select(dt, :store, :revenue), @select(dt, store, revenue))
+    @test names(y) == [:store, :revenue]
+    @check_macro(select(dt, :date, :store), @select(dt, date, store))
+    @check_macro(select(dt, except(:date)), @select(dt, -date))
+    @check_macro(select(dt, :store, except(:date, :store)),
+                 @select(dt, store, -[date, store]))
+    @check_macro(select(dt, except(:date, :store)), @select(dt, except(date, store)))
+    @check_macro(select(dt, startswith("re")), @select(dt, startswith("re")))
+    @check_macro(select(dt, of_type(Real)), @select(dt, of_type(Real)))
+    @check_macro(select(dt, everything()), @select(dt, everything()))
+    @check_macro(select(dt, [:store, :date]), @select(dt, [store, date]))
+    @check_macro(select(dt, :store; total = :revenue), @select(dt, store; total = revenue))
+    @check_macro(select(dt, :store; total = :revenue), @select(dt, store, total = revenue))
+    @check_macro(select(dt, :revenue), @select(dt, :revenue))
+    @check_macro(select(dt, "revenue"), @select(dt, "revenue"))
+    @check_macro(select(dt, n -> n == "date"), @select(dt, n -> n == "date"))
+    @check_macro(rename(dt; rev = :revenue), @rename(dt, rev = revenue))
+    @check_macro(rename(dt; var"unit price" = :revenue),
+                 @rename(dt, var"unit price" = revenue))
+    @check_macro(relocate(dt, :revenue), @relocate(dt, revenue))
+    @check_macro(relocate(dt, :revenue; before = :store),
+                 @relocate(dt, revenue; before = store))
+    @check_macro(relocate(dt, :store; after = :date), @relocate(dt, store, after = date))
+    @check_macro(relocate(dt, :store; after = nothing),
+                 @relocate(dt, store, after = nothing))
+    @test @pull(dt, revenue) == [10.0, 20.0, 5.0]
+    @test dt |> @pull(date) == [1, 2, 1]
+    # a variable holds the picks when it is not a column
+    cols = [:store, :date]
+    @check_macro(select(dt, :store, :date), @select(dt, cols))
+    one = :date
+    @check_macro(select(dt, :date), @select(dt, one))
+    @check_macro(select(dt, :date, :store), @select(dt, $[:date, :store]))
+    # a column wins over a variable of the same name
+    store = :revenue
+    @check_macro(select(dt, :store), @select(dt, store))
+    @check_macro(select(dt, :revenue), @select(dt, $store))
+    # a function is not a column: $name uses it as a predicate
+    pred = startswith("re")
+    fnmsg(name, hint) = "select: a name is not a column. Got :$name. $hint " *
+        "To use the function as a predicate, write \$$name."
+    @test msg(() -> @select(dt, pred)) ==
+        fnmsg("pred", "Available columns: :store, :date, :revenue.")
+    @test msg(() -> @select(dt, count)) ==
+        fnmsg("count", "Available columns: :store, :date, :revenue.")
+    @test msg(() -> @select(dt, -pred)) == msg(() -> @select(dt, pred))
+    @test msg(() -> @relocate(dt, store; after = pred)) ==
+        replace(msg(() -> @select(dt, pred)), "select:" => "relocate:")
+    revenu = startswith("x")
+    @test msg(() -> @select(dt, revenu)) == fnmsg("revenu", "Did you mean :revenue?")
+    @check_macro(select(dt, startswith("re")), @select(dt, $pred))
+    @check_macro(select(dt, except(startswith("re"))), @select(dt, -$pred))
+end

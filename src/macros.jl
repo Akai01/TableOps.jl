@@ -888,3 +888,190 @@ function _pickexpr(verb::Symbol, e)
     end
     e
 end
+
+# What each macro's positional and keyword arguments are.
+const _MODES = Dict{Symbol,Tuple{Symbol,Symbol}}(
+    :select => (:pick, :pick), :rename => (:pick, :pick), :relocate => (:pick, :pick),
+    :pull => (:pick, :value), :mutate => (:spec, :spec), :summarize => (:spec, :spec),
+    :where => (:spec, :spec), :arrange => (:pick, :value), :distinct => (:pick, :value),
+    :slice => (:value, :value), :slice_head => (:value, :value),
+    :slice_tail => (:value, :value), :slice_min => (:pick, :value),
+    :slice_max => (:pick, :value), :slice_sample => (:value, :value),
+    :group_by => (:pick, :value), :ungroup => (:value, :value), :tally => (:pick, :value))
+
+function _split(verb::Symbol, args)
+    m = _macroname(verb)
+    pos, kws = Any[], Pair{Symbol,Any}[]
+    function addkw(x)
+        if x isa Symbol
+            push!(kws, x => x)
+        elseif Meta.isexpr(x, :kw) || Meta.isexpr(x, :(=))
+            x.args[1] isa Symbol || _argerror(m, "the left side of = must be a plain name",
+                Text(string(x.args[1])), "Write name = value, or var\"my name\" = value.")
+            push!(kws, x.args[1] => x.args[2])
+        else
+            _argerror(m, "a keyword must be written name = value", Text(string(x)),
+                "Write name = value.")
+        end
+    end
+    for x in args
+        Meta.isexpr(x, :parameters) && continue
+        (Meta.isexpr(x, :kw) || Meta.isexpr(x, :(=))) ? addkw(x) : push!(pos, x)
+    end
+    for x in args
+        Meta.isexpr(x, :parameters) && foreach(addkw, x.args)
+    end
+    seen = Set{Symbol}()
+    for (k, _) in kws
+        k in seen && _argerror(m, "a name is given twice", k,
+            "Give each result its own name.")
+        push!(seen, k)
+    end
+    pos, kws
+end
+
+_recipe(mode::Symbol, verb::Symbol, x) =
+    mode === :pick ? _pickexpr(verb, x) : mode === :spec ? _specexpr(verb, x) : x
+
+function _expand(verb::Symbol, args)
+    pmode, kmode = _MODES[verb]
+    pos, kws = _split(verb, args)
+    named = pmode === :spec && verb !== :where
+    given = !isempty(pos) && !(pos[1] isa Symbol) &&
+        (Meta.isexpr(pos[1], :macrocall) || named)
+    tbl = given ? popfirst!(pos) : nothing
+    if named
+        for (i, x) in enumerate(pos)
+            (i == 1 && x isa Symbol && !given) || _argerror(_macroname(verb),
+                "a specification needs a name", Text(string(x)),
+                "Write name = $x. If it is the table, pipe it: " *
+                "$x |> @$verb(name = ...).")
+        end
+    end
+    p = Expr(:tuple, (_recipe(pmode, verb, x) for x in pos)...)
+    kn = Expr(:tuple, (QuoteNode(k) for (k, _) in kws)...)
+    kv = Expr(:tuple, (_recipe(kmode, verb, v) for (_, v) in kws)...)
+    given && return esc(Expr(:call, _ref(:_mtable), _ref(verb), tbl, p, kn, kv))
+    cand = !isempty(pos) && pos[1] isa Symbol && !(pos[1] in _RESERVED) ?
+        _valueof(pos[1]) : _ref(:_UNDEF)
+    esc(Expr(:call, _ref(:_mrun), _ref(verb), cand, p, kn, kv))
+end
+
+_mtable(f, x, pos::Tuple, kwn::Tuple, kwv::Tuple) =
+    _mapply(f, _table(x, nameof(f)), pos, kwn, kwv)
+
+# A table first, or else a function of a table.
+function _mrun(f, cand, pos::Tuple, kwn::Tuple, kwv::Tuple)
+    verb = nameof(f)
+    if cand !== _UNDEF && _istable(cand)
+        return _mapply(f, _table(cand, verb), Base.tail(pos), kwn, kwv)
+    end
+    t -> _mapply(f, _table(t, verb), pos, kwn, kwv)
+end
+
+function _mapply(f, t, pos::Tuple, kwn::Tuple, kwv::Tuple)
+    verb = nameof(f)
+    new = Symbol[]
+    args = map(r -> _deref(r, t, verb, new), pos)
+    vals = Any[]
+    for (k, r) in zip(kwn, kwv)
+        push!(vals, _deref(r, t, verb, new))
+        verb === :mutate && push!(new, k)
+    end
+    f(t, args...; NamedTuple{kwn}(Tuple(vals))...)
+end
+
+"""
+    @select(t, picks...; new = old, ...)
+    t |> @select(picks...; new = old, ...)
+
+[`select`](@ref) with bare column names: `@select(t, store, -date)` is `select(t, :store,
+except(:date))`. A bare name is the column of that name when the table has one, and
+otherwise the variable of that name, so `cols = [:a, :b]` and `@select(t, cols)` work;
+`:name` is always the column and `\$name` always the variable. `-p` is `except(p)`.
+`startswith("re")`, `of_type(Real)`, `everything()` and a function of the name are written
+as in the function form. A range of columns `a:c` is an error, and so is a bare name that
+is not a column but holds a function (write `\$pred` to use `pred` as a predicate). The
+first argument is the table when it is a bare name of a variable that holds a table;
+otherwise every argument is a column and the result is the pipe form, a function of a
+table. A keyword `new = old` renames while selecting. Always write `@select(t, a)` with
+parentheses: without them the macro takes the rest of the line.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> t = Table(; store = ["A", "A", "B"], revenue = [10.0, 20.0, 5.0], date = [1, 2, 1]);
+
+julia> names(@select(t, revenue, store))
+2-element Vector{Symbol}:
+ :revenue
+ :store
+
+julia> names(t |> @select(-date))
+2-element Vector{Symbol}:
+ :store
+ :revenue
+```
+"""
+macro select(args...) _expand(:select, args) end
+"""
+    @rename(t; new = old, ...)
+    t |> @rename(new = old, ...)
+
+[`rename`](@ref) with bare column names. `var"new name" = old` names a column with a space.
+See [`@select`](@ref) for how a bare name is read.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> t = Table(; store = ["A", "B"], revenue = [10.0, 5.0]);
+
+julia> names(@rename(t, rev = revenue))
+2-element Vector{Symbol}:
+ :store
+ :rev
+```
+"""
+macro rename(args...) _expand(:rename, args) end
+"""
+    @relocate(t, picks...; before = nothing, after = nothing)
+    t |> @relocate(picks...; before = nothing, after = nothing)
+
+[`relocate`](@ref) with bare column names; `before` and `after` take a bare name too.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> t = Table(; store = ["A", "B"], revenue = [10.0, 5.0], date = [1, 1]);
+
+julia> names(@relocate(t, date; before = store))
+3-element Vector{Symbol}:
+ :date
+ :store
+ :revenue
+```
+"""
+macro relocate(args...) _expand(:relocate, args) end
+"""
+    @pull(t, col)
+    t |> @pull(col)
+
+[`pull`](@ref) with a bare column name: the column as a vector.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> t = Table(; store = ["A", "A", "B"], revenue = [10.0, 20.0, 5.0]);
+
+julia> @pull(t, revenue)
+3-element Vector{Float64}:
+ 10.0
+ 20.0
+  5.0
+```
+"""
+macro pull(args...) _expand(:pull, args) end

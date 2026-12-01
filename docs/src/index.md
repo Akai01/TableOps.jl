@@ -67,3 +67,16 @@ n_distinct
 tally
 grouped_reduce
 ```
+
+## Macros
+
+The macro form of the verbs, with bare column names; see the [Design](design.md) for the
+rules. A bare name is the column if the table has one, otherwise the variable; `$name`
+forces the variable, `:name` the column.
+
+```@docs
+@select
+@rename
+@relocate
+@pull
+```

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Macros with bare column names: `@select`, `@rename`, `@relocate`, `@pull`
+  (`@select(dt, store, revenue)` or `dt |> @select(store, revenue)`).
 - Column pickers print as written: `everything()`, `of_type(Int64)`,
   `except(:a, "b")`.
 - `group_by`, `ungroup` and `GroupedTable`: the group index is computed once;
