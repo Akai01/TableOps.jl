@@ -79,4 +79,6 @@ forces the variable, `:name` the column.
 @rename
 @relocate
 @pull
+@mutate
+@where
 ```

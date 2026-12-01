@@ -1075,3 +1075,109 @@ julia> @pull(t, revenue)
 ```
 """
 macro pull(args...) _expand(:pull, args) end
+"""
+    @mutate(t, name = expression, ...)
+    t |> @mutate(name = expression, ...)
+
+[`mutate`](@ref) with bare column names in the expressions. Each expression is a function
+of the columns it names, and the operators work element by element:
+
+- `revenue`: the column, if the table has one, else the variable;
+- `\$limit`: always the variable (any expression: `\$(limit + 1)`); `:revenue`: always the
+  column;
+- `+ - * / ^ % ÷ == != ≠ < <= ≤ > >= ≥ ≈ ≉ ! & | ⊻` and `-x`: the dotted operator,
+  `.+`, `.==`, …; `// \\ << >> ~` are left as written;
+- `a && b`, `a || b`, `!a`: one value per row, three-valued with `missing` like `&`, `|`
+  and `!`; a condition that is not `Bool` or `missing` (an `Int`) is an error, not a bitwise
+  result; `a < b < c`:
+  `(a .< b) .& (b .< c)`; `c ? a : b`: `ifelse.(c, a, b)`; `x in s`, `x ∈ s`:
+  `in.(x, Ref(s))`; `x ∉ s`: `∉.(x, Ref(s))`; `"id_\$x"`: `string.("id_", x)`, one
+  string  per row;
+- `sum(revenue)`, `myfun(x)`: unchanged, the function gets whole columns; `log.(revenue)`:
+  unchanged, elementwise because you wrote the dot;
+- `n()`: the number of rows in the group; `var"unit price"`: the column named `unit price`.
+
+A function that is not elementwise by construction needs the dot from you (`log.(x)`,
+`ismissing.(x)`), as in Julia. The tests of one value (`ismissing(x)`, `isnothing(x)`,
+`isequal(x, y)`, `isless(x, y)`, `isapprox(x, y)`, `x isa T`, `iszero(x)`, `isfile(x)`, …
+and `x === missing`) would give one value for a whole column, so a call that gets a
+vector, from a column or from a variable, is an error that names the dotted fix
+(`isapprox.(x, y)`); a scalar such as `ismissing(sum(x))` is fine, and `x ≈ y` is already
+element by element. To compare two whole vectors on purpose, call your own function. The
+full list is in the Design chapter. Questions about the whole column are not errors and
+give one value (`isempty(x)`, `issorted(x)`, `allunique(x)`, `issubset(x, s)`, `all(x)`);
+`isempty.(x)` tests each string of a column. Names bound inside the expression
+(`x -> x + 1`, comprehension variables, `let`) are not columns, and inside a lambda, a
+comprehension, a generator or a `do` block the operators are Julia's own, working on
+one element. A specification written as `name = t -> …` or `name = [a, b] => f` is the
+function form and is used as it is. A later specification sees the columns made by the
+earlier ones. A name that is neither a column nor a variable is an error.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> t = Table(; store = ["A", "A", "B"], revenue = [10.0, 20.0, 5.0]);
+
+julia> @mutate(t, double = revenue * 2).double
+3-element Vector{Float64}:
+ 20.0
+ 40.0
+ 10.0
+
+julia> k = 3;
+
+julia> @mutate(t, scaled = revenue * k).scaled
+3-element Vector{Float64}:
+ 30.0
+ 60.0
+ 15.0
+```
+"""
+macro mutate(args...) _expand(:mutate, args) end
+"""
+    @where(t, condition, ...)
+    t |> @where(condition, ...)
+
+[`where`](@ref) with bare column names: the rows where every condition is `true`
+(`missing` and `false` rows are dropped). See [`@mutate`](@ref) for how an expression is
+read. Always write the parentheses: `@where t where(x)` is Julia's `where` syntax for type
+parameters. A condition on columns gives one value per row; a condition on variables only
+(`@where(t, debug)`) or `n()` (`@where(gt, n() > 1)`) gives one value for the whole table,
+or the whole group. On a grouped table a condition on columns may give one value per group
+too: `@where(g, sum(revenue) > 10)` keeps whole groups, as SQL `HAVING` does; on a table
+without groups it is an error. The function form `where` has no such rule: it takes
+one value per row, and `t -> sum(t.x) > 3` is its HAVING.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> t = Table(; store = ["A", "A", "B"], revenue = [10.0, 20.0, 5.0]);
+
+julia> limit = 7;
+
+julia> @where(t, revenue > limit).store
+2-element Vector{String}:
+ "A"
+ "A"
+
+julia> g = group_by(t, :store);
+
+julia> @where(g, sum(revenue) > 10).revenue
+2-element Vector{Float64}:
+ 10.0
+ 20.0
+
+julia> revenue = 100;
+
+julia> @where(t, revenue > 7).store
+2-element Vector{String}:
+ "A"
+ "A"
+
+julia> nrow(@where(t, revenue > \$revenue))
+0
+```
+"""
+macro where(args...) _expand(:where, args) end

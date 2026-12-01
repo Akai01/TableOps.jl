@@ -1733,3 +1733,311 @@ dt = Table(; store = ["A", "A", "B"], date = [1, 2, 1], revenue = [10.0, 20.0, 5
     @check_macro(select(dt, startswith("re")), @select(dt, $pred))
     @check_macro(select(dt, except(startswith("re"))), @select(dt, -$pred))
 end
+
+@testset "@where" begin
+    @test @where(dt, revenue > 6) |> pull(:revenue) == [10.0, 20.0]
+    @check_macro(where(dt, :revenue => each(>(6))), @where(dt, revenue > 6))
+    @check_macro(where(dt, :store => each(==("A")), :revenue => each(<(15))),
+                 @where(dt, store == "A", revenue < 15))
+    @check_macro(where(dt, :store => each(==("A")), :revenue => each(<(15))),
+                 @where(dt, store == "A" && revenue < 15))
+    @check_macro(where(dt, :date => each(x -> 1 <= x < 2)), @where(dt, 1 <= date < 2))
+    @check_macro(where(dt, :store => each(in(["B"]))), @where(dt, store in ["B"]))
+    @check_macro(where(dt, :store => each(in(["B"]))), @where(dt, store ∈ ["B"]))
+    @check_macro(where(dt, :revenue => each(!=(10.0))), @where(dt, revenue != 10.0))
+    @check_macro(where(dt, :revenue => each(x -> x ≠ 10.0)), @where(dt, revenue ≠ 10.0))
+    @check_macro(where(dt, :date => each(x -> x ≤ 1)), @where(dt, date ≤ 1))
+    @check_macro(where(dt, :date => each(x -> x ≥ 2)), @where(dt, date ≥ 2))
+    @check_macro(where(dt, :date => each(x -> !(x == 1))), @where(dt, !(date == 1)))
+    @check_macro(where(dt, :revenue => (r -> r .> sum(r) / 3)),
+                 @where(dt, revenue > sum(revenue) / 3))
+    flags = Table(; f = [true, false, missing], v = [1, 2, 3])
+    @test @where(flags, f).v == [1]
+    @test (flags |> @where(f)).v == [1]
+    @test @where(flags, !f).v == [2]
+    @test @where(flags, f || v == 2).v == [1, 2]
+    @test @where(dt, store == "A", revenue > 100).revenue == Float64[]
+    @check_macro(where(dt, :revenue => each(>(1))), @where(dt, :revenue > 1))
+    # a function of the table, written out
+    @check_macro(where(dt, t -> t.revenue .> 6), @where(dt, t -> t.revenue .> 6))
+    @check_macro(where(dt, :revenue => each(>(6))), @where(dt, :revenue => each(>(6))))
+    @check_macro(where(dt, :revenue => each(>(6))), @where(dt, revenue => each(>(6))))
+    # variables only: one value for the whole table
+    on = true
+    @check_macro(where(dt, t -> true), @where(dt, on))
+    off = false
+    @test nrow(@where(dt, off)) == 0
+    @test nrow(@where(dt, on && off)) == 0
+    # & | ⊻, ∉ and ≈ are elementwise too
+    @test @where(flags, f | (v > 2)).v == [1, 3]
+    @test @where(flags, f ⊻ (v > 1)).v == [1, 2]
+    @test @where(flags, (v > 1) & f).v == Int[]
+    @test @where(dt, store ∉ ["B"]).revenue == [10.0, 20.0]
+    @test @where(dt, revenue ≈ 10.0).date == [1]
+    @test @where(dt, revenue ≉ 10.0).date == [2, 1]
+    @check_macro(where(dt, :revenue => each(x -> x ≈ 10.0)), @where(dt, revenue ≈ 10.0))
+    @check_macro(where(dt, :store => each(s -> s ∉ ["B"])), @where(dt, store ∉ ["B"]))
+end
+
+gt = group_by(dt, :store)               # A holds 10.0 and 20.0, B holds 5.0
+
+@testset "@where: one value per group" begin
+    y = @check_macro(where(gt, t -> sum(t.revenue) > 10),
+                     @where(gt, sum(revenue) > 10))
+    @test y isa GroupedTable && y.revenue == [10.0, 20.0]
+    @test same_table(y, where(gt, t -> sum(t.revenue) > 10))
+    # the function form takes one value per row (D21)
+    @test msg(() -> where(gt, :revenue => (r -> sum(r) > 10))) ==
+        "where: a condition on columns must give one value per row. Got condition 1 " *
+        "gave true for 2 rows in group store = \"A\". Write :x => each(f) to test each " *
+        "value, or a function of the table such as t -> … for one value for the whole " *
+        "group."
+    # a whole-vector predicate is stopped by R4
+    @test msg(() -> @where(gt, isequal(revenue, 10.0))) ==
+        "where: a test on a whole column gives one value, not one per row. Got " *
+        "isequal(revenue, 10.0). Write isequal.(revenue, 10.0) to test each value."
+    @test msg(() -> @where(gt, isless(revenue, date))) ==
+        "where: a test on a whole column gives one value, not one per row. Got " *
+        "isless(revenue, date). Write isless.(revenue, date) to test each value."
+    @test msg(() -> @where(gt, isapprox(revenue, 10.0))) ==
+        "where: a test on a whole column gives one value, not one per row. Got " *
+        "isapprox(revenue, 10.0). Write isapprox.(revenue, 10.0) to test each value."
+    @test msg(() -> @where(gt, ismissing(revenue + 1))) ==
+        "where: a test on a whole column gives one value, not one per row. Got " *
+        "ismissing(revenue + 1). Write ismissing.(revenue + 1) to test each value."
+    # dotted, they are one value per row
+    @test @where(gt, revenue ≈ 10 * date).date == [1, 2]
+    @test @where(gt, revenue ≈ 10.0).date == [1]
+    @test @where(gt, isless.(revenue, 15.0)).date == [1, 1]
+    # a scalar made from the column is fine: one value per group
+    @test @where(gt, !ismissing(sum(revenue))).date == [1, 2, 1]
+    @test @where(gt, isapprox(sum(revenue), 30.0)).date == [1, 2]
+    # a question about the whole column is one value per group
+    @test @where(gt, issorted(revenue; rev = true)).date == [1]
+    @test @where(gt, issorted(revenue)).date == [1, 2, 1]
+    # a head that is not a function fails as Julia does (M5)
+    five = 5
+    @test_throws MethodError @where(gt, five(revenue))
+    # a whole condition that is a lambda passes through
+    @check_macro(where(gt, t -> sum(t.revenue) > 10), @where(gt, t -> sum(t.revenue) > 10))
+    @check_macro(where(gt, t -> sum(t.revenue) > 10, :revenue => each(<(15))),
+                 @where(gt, sum(revenue) > 10, revenue < 15))
+    @test @where(gt, maximum(revenue) > 8, n() > 1).date == [1, 2]
+    @test @where(gt, sum(revenue) > 100) isa GroupedTable
+    @test nrow(@where(gt, sum(revenue) > 100)) == 0
+    @test @where(gt, sum(revenue) > 1).date == [1, 2, 1]
+    @test @where(gt, revenue == maximum(revenue)).date == [2, 1]
+    @test @where(gt, n() > 1).date == [1, 2]
+    @test @where(gt, ismissing.(revenue) || sum(revenue) > 10).date == [1, 2]
+    # a table has no groups: still an error
+    @test msg(() -> @where(dt, sum(revenue) > 10)) ==
+        "where: a condition on columns must give one value per row. Got condition 1 " *
+        "gave true for 3 rows. Write :x => each(f) to test each value, or a function " *
+        "of the table such as t -> … for one value for the whole table."
+    @test msg(() -> @where(dt, sum(revenue) > 10)) ==
+        msg(() -> where(dt, :revenue => (r -> sum(r) > 10)))
+    @test msg(() -> dt |> @where(sum(revenue) > 10)) ==
+        msg(() -> @where(dt, sum(revenue) > 10))
+    # a grouped table with no rows acts as a table
+    ge = group_by(Table(; store = String[], revenue = Float64[]), :store)
+    @test msg(() -> @where(ge, sum(revenue) > 10)) ==
+        msg(() -> where(ge, :revenue => (r -> sum(r) > 10)))
+end
+
+@testset "@mutate" begin
+    y = @check_macro(mutate(dt; r2 = :revenue => (r -> r .* 2)),
+                     @mutate(dt, r2 = revenue * 2))
+    @test y.r2 == [20.0, 40.0, 10.0]
+    @check_macro(mutate(dt; r = :revenue), @mutate(dt, r = revenue))
+    @check_macro(mutate(dt; r = :revenue), @mutate(dt, r = :revenue))
+    @check_macro(mutate(dt; a = :revenue => sum), @mutate(dt, a = sum(revenue)))
+    @check_macro(mutate(dt; a = :date => cumsum), @mutate(dt, a = cumsum(date)))
+    @check_macro(mutate(dt; z = [:revenue, :date] => ((r, d) -> r .+ d)),
+                 @mutate(dt, z = revenue + date))
+    @check_macro(mutate(dt; c = "EU"), @mutate(dt, c = "EU"))
+    @check_macro(mutate(dt; c = 1), @mutate(dt, c = 1))
+    @check_macro(mutate(dt; c = [7, 8, 9]), @mutate(dt, c = [7, 8, 9]))
+    @check_macro(mutate(dt; n = t -> nrow(t)), @mutate(dt, n = n()))
+    @check_macro(mutate(dt; big = :revenue => (r -> ifelse.(r .> 6, "y", "n"))),
+                 @mutate(dt, big = revenue > 6 ? "y" : "n"))
+    @check_macro(mutate(dt; l = :revenue => (r -> log.(r))), @mutate(dt, l = log.(revenue)))
+    @check_macro(mutate(dt; l = :revenue => (r -> round.(r ./ 3; digits = 1))),
+                 @mutate(dt, l = round.(revenue / 3; digits = 1)))
+    @check_macro(mutate(dt; s = :store => (s -> string.("id_", s))),
+                 @mutate(dt, s = "id_$store"))
+    @check_macro(mutate(dt; s = :store => (s -> s .== "A")), @mutate(dt, s = store == "A"))
+    @check_macro(mutate(dt; p = :revenue => (r -> r .^ 2)), @mutate(dt, p = revenue^2))
+    @check_macro(mutate(dt; p = :date => (d -> d .% 2 .== 0)),
+                 @mutate(dt, p = date % 2 == 0))
+    # later specifications see the columns made before them
+    y = @mutate(dt, a = date + 1, b = a * 2)
+    @test y.b == [4, 6, 4]
+    # a name that is not yet a column is the variable
+    a = 100
+    y = @mutate(dt, b = a + date, a = date)
+    @test y.b == [101, 102, 101] && y.a == [1, 2, 1]
+    # missing values propagate
+    m = Table(; x = [1, missing, 3])
+    @test isequal(@mutate(m, y = x + 1).y, [2, missing, 4])
+    @test isequal(@mutate(m, y = x > 1).y, [false, missing, true])
+    @test isequal(@mutate(m, y = x > 1 || x < 0).y, [false, missing, true])
+    # a lambda written inside
+    @test @mutate(dt, w = map(v -> v * 2, date)).w == [2, 4, 2]
+    @test @mutate(dt, w = [v * 2 for v in date]).w == [2, 4, 2]
+    @test @mutate(dt, w = date .+ (let z = 5; z end)).w == [6, 7, 6]
+    # inside a lambda the operators are Julia's own, per element
+    lc = Table(; ls = [[1, 2], [3, 4]])
+    @test @mutate(lc, w = map(v -> v == [1, 2], ls)).w == [true, false]
+    @test @mutate(lc, w = [v == [3, 4] for v in ls]).w == [false, true]
+    @test @mutate(lc, w = map(v -> v in [[1, 2]], ls)).w == [true, false]
+    @test @mutate(lc, w = map(v -> !isempty(v) && sum(v) > 3, ls)).w == [false, true]
+    @test @mutate(dt, w = map(v -> v == 1, date) | (revenue > 6)).w == [true, true, true]
+    @test @mutate(dt, w = map(v -> v + date[1], date)).w == [2, 3, 2]
+    @test @mutate(dt, w = map(2) do v; v * revenue end).w == [20.0, 40.0, 10.0]
+end
+
+@testset "whole-column predicates are errors" begin
+    wc(verb, got, fix) = "$verb: a test on a whole column gives one value, not one per " *
+        "row. Got $got. Write $fix to test each value."
+    m = Table(; x = [1, missing, 3], y = [1, 2, 3])
+    @test msg(() -> @mutate(m, j = ismissing(x) ? -1 : x)) ==
+        wc("mutate", "ismissing(x)", "ismissing.(x)")
+    @test msg(() -> m |> @mutate(j = ismissing(x) ? -1 : x)) ==
+        wc("mutate", "ismissing(x)", "ismissing.(x)")
+    @test msg(() -> @mutate(m, j = isnothing(x))) ==
+        wc("mutate", "isnothing(x)", "isnothing.(x)")
+    @test msg(() -> @mutate(m, j = x === missing)) ==
+        wc("mutate", "x === missing", "ismissing.(x)")
+    @test msg(() -> @mutate(m, j = nothing === x)) ==
+        wc("mutate", "nothing === x", "isnothing.(x)")
+    @test msg(() -> @mutate(m, j = ismissing(:x))) ==
+        wc("mutate", "ismissing(:x)", "ismissing.(:x)")
+    @test msg(() -> @where(m, x !== missing)) ==
+        wc("where", "x !== missing", ".!ismissing.(x)")
+    @test msg(() -> @where(m, x !== nothing)) ==
+        wc("where", "x !== nothing", ".!isnothing.(x)")
+    @test msg(() -> @where(m, ismissing(x))) == wc("where", "ismissing(x)", "ismissing.(x)")
+    @test msg(() -> @where(m, !ismissing(x))) ==
+        wc("where", "ismissing(x)", "ismissing.(x)")
+    @test msg(() -> @mutate(group_by(m, :y), j = ismissing(x))) ==
+        wc("mutate", "ismissing(x)", "ismissing.(x)")
+    # a column made by an earlier specification counts too
+    @test msg(() -> @mutate(m, a = x + 1, b = ismissing(a))) ==
+        wc("mutate", "ismissing(a)", "ismissing.(a)")
+    # any argument that is a vector, not only a bare name (D20)
+    mf = Table(; x = [1.0, 2.0], y = [1.0, 2.5])
+    @test msg(() -> @mutate(mf, j = ismissing(x + 1))) ==
+        wc("mutate", "ismissing(x + 1)", "ismissing.(x + 1)")
+    @test msg(() -> @mutate(mf, j = isapprox(x - y, 0; atol = 1))) ==
+        wc("mutate", "isapprox(x - y, 0; atol = 1)", "isapprox.(x - y, 0; atol = 1)")
+    @test msg(() -> @mutate(mf, j = Base.isapprox(x, y))) ==
+        wc("mutate", "Base.isapprox(x, y)", "Base.isapprox.(x, y)")
+    @test msg(() -> @mutate(mf, j = isapprox(x, y))) ==
+        wc("mutate", "isapprox(x, y)", "isapprox.(x, y)")
+    @test msg(() -> @where(mf, isless(x, y))) ==
+        wc("where", "isless(x, y)", "isless.(x, y)")
+    @test msg(() -> @mutate(mf, j = x isa Real)) ==
+        wc("mutate", "x isa Real", "isa.(x, Real)")
+    @test msg(() -> mf |> @mutate(j = x + 1 === missing)) ==
+        wc("mutate", "x + 1 === missing", "ismissing.(x + 1)")
+    @test msg(() -> @mutate(group_by(mf, :y), j = isapprox(x, y))) ==
+        wc("mutate", "isapprox(x, y)", "isapprox.(x, y)")
+    # a vector variable is the same trap
+    vv = [1.0, 2.0]
+    @test msg(() -> @mutate(mf, j = isapprox($vv, x))) ==
+        wc("mutate", "isapprox(\$vv, x)", "isapprox.(\$vv, x)")
+    @test msg(() -> @mutate(mf, j = isapprox(vv, 1.0))) ==
+        wc("mutate", "isapprox(vv, 1.0)", "isapprox.(vv, 1.0)")
+    # a scalar is fine, whatever it is made from
+    @test @mutate(mf, j = ismissing(sum(x))).j == [false, false]
+    @test @mutate(mf, j = isapprox(sum(x), 3.0)).j == [true, true]
+    sc = missing
+    @test @mutate(mf, j = ismissing($sc)).j == [true, true]
+    @test @mutate(mf, j = sum(x) === missing).j == [false, false]
+    @test @mutate(mf, j = isapprox($(sum(vv)), 3.0)).j == [true, true]
+    # the fixes the messages give
+    @test @mutate(mf, j = x ≈ y).j == [true, false]
+    @test @mutate(mf, j = x ≈ y && x > 1).j == [false, false]
+    @test @mutate(mf, j = isapprox.(x, y)).j == [true, false]
+    @test @mutate(mf, j = isa.(x, Real)).j == [true, true]
+    @test @mutate(mf, j = ismissing.(x + 1)).j == [false, false]
+    @test @where(mf, !isapprox.(x, y)).x == [2.0]
+    # the other whole-column functions (fix round 1)
+    mc = Table(; x = [1, missing, 3])
+    @test msg(() -> @mutate(mc, j = coalesce(x, 0))) ==
+        wc("mutate", "coalesce(x, 0)", "coalesce.(x, 0)")
+    @test msg(() -> @mutate(mc, j = string(x))) == wc("mutate", "string(x)", "string.(x)")
+    @test msg(() -> @mutate(mc, j = cmp(x, 2))) == wc("mutate", "cmp(x, 2)", "cmp.(x, 2)")
+    dd = Dict(1 => 10, 3 => 30)
+    @test msg(() -> @mutate(mc, j = get(dd, x, 0))) ==
+        wc("mutate", "get(dd, x, 0)", "get.(Ref(dd), x, 0)")
+    @test msg(() -> @where(mc, haskey(dd, x))) ==
+        wc("where", "haskey(dd, x)", "haskey.(Ref(dd), x)")
+    @test isequal(@mutate(mc, j = coalesce.(x, 0)).j, [1, 0, 3])
+    @test @mutate(mc, j = get.(Ref(dd), x, 0)).j == [10, 0, 30]
+    @test @mutate(mc, j = replace(x, missing => 0)).j == [1, 0, 3]
+    @test isequal(@mutate(mc, j = (@. ismissing(x))).j, [false, true, false])
+    # a scalar and the element lookup of a vector are fine
+    @test @mutate(mc, j = string(1)).j == fill("1", 3)
+    @test @mutate(mc, j = get(dd, 1, 0)).j == [10, 10, 10]
+    # a question about the whole column gives one value
+    @test @mutate(mf, j = isempty(x)).j == [false, false]
+    # the fixes the message gives
+    @test @mutate(m, j = ismissing.(x) ? -1 : x).j == [1, -1, 3]
+    @test @where(m, .!ismissing.(x)).y == [1, 3]
+    @test @where(m, !ismissing.(x)).y == [1, 3]
+    @test @mutate(m, j = isnothing.(x)).j == [false, false, false]
+    # a variable, a name bound inside the expression: no error
+    v = missing
+    @test @mutate(m, j = ismissing(v)).j == [true, true, true]
+    @test @mutate(m, j = v === missing).j == [true, true, true]
+    @test @mutate(m, j = map(w -> ismissing(w), x)).j == [false, true, false]
+    @test @mutate(m, j = [w === missing for w in x]).j == [false, true, false]
+    # a column holding only missing
+    allmiss = Table(; x = [missing, missing])
+    @test msg(() -> @mutate(allmiss, j = x === missing)) ==
+        wc("mutate", "x === missing", "ismissing.(x)")
+end
+
+@testset "shadowing, dollar, locals" begin
+    revenue = 100.0
+    @test @mutate(dt, v = revenue).v == [10.0, 20.0, 5.0]          # the column
+    @test @mutate(dt, v = $revenue).v == [100.0, 100.0, 100.0]     # the variable
+    @test @where(dt, revenue > 6).date == [1, 2]
+    @test nrow(@where(dt, revenue > $revenue)) == 0
+    @test @mutate(dt, v = revenue + $revenue).v == [110.0, 120.0, 105.0]
+    threshold = 7
+    @test @where(dt, revenue > threshold).date == [1, 2]
+    @test @where(dt, revenue > $threshold).date == [1, 2]
+    @test @where(dt, revenue > $(threshold + 3)).date == [2]
+    function inside(t, cut; scale = 1)
+        top = 12
+        a = @where(t, revenue > cut)
+        b = @where(t, revenue < top)
+        c = @mutate(t, v = revenue * scale)
+        d = (() -> @where(t, revenue > cut))()
+        (a.date, b.date, c.v, d.date)
+    end
+    @test inside(dt, 7; scale = 2) == ([1, 2], [1, 1], [20.0, 40.0, 10.0], [1, 2])
+    # defined later: unknown before, a variable after
+    function late(t)
+        r1 = try @where(t, revenue > later) catch e; e.msg end
+        later = 7
+        (r1, @where(t, revenue > later).date)
+    end
+    r1, r2 = late(dt)
+    @test startswith(r1, "where: a name is neither a column nor a variable. Got :later.")
+    @test r2 == [1, 2]
+    # a variable named like an internal
+    _mrun = 1; _MSpec = 2; _UNDEF = 3; lam = 4; t = 5
+    @test @mutate(dt, v = date + _mrun + _MSpec + _UNDEF + lam + t).v == [16, 17, 16]
+    # a variable that is not a plain value
+    f(x) = x + 1
+    @test @mutate(dt, v = map(f, date)).v == [2, 3, 2]
+    @test @mutate(dt, v = f.(date)).v == [2, 3, 2]
+    vec = [100, 200, 300]
+    @test @mutate(dt, v = date + $vec).v == [101, 202, 301]
+    # a column whose name is a Julia function
+    c = Table(; sum = [1, 2], count = [3, 4])
+    @test @mutate(c, v = sum + count).v == [4, 6]
+end
