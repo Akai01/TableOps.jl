@@ -25,5 +25,6 @@ include("columns.jl")
 include("rows.jl")
 include("grouping.jl")
 include("summarize.jl")
+include("macros.jl")
 
 end

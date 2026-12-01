@@ -1,0 +1,566 @@
+# Names that are never columns inside a macro expression.
+const _RESERVED = (:missing, :nothing, :end, :begin)
+
+const _DOT = Dict{Symbol,Symbol}(op => Symbol(".", op) for op in
+    (:+, :-, :*, :/, :^, :%, :÷, :(==), :(!=), :≠, :<, :(<=), :≤, :>, :(>=), :≥, :!,
+     :(&), :(|), :⊻, :≈, :≉))
+
+# Calls that take one value; a column gives one answer.
+# The pair is the least and the most positional arguments.
+const _WHOLE = Dict{Symbol,Tuple{Int,Int}}(
+    [f => (1, 1) for f in (:ismissing, :isnothing, :iszero, :isreal, :isunordered, :isascii,
+        :ispath, :isfile, :isdir, :islink, :isfifo, :issocket, :isblockdev, :ischardev,
+        :ismount, :issetuid, :issetgid, :issticky, :isbits, :isimmutable, :ismutable,
+        :isabstracttype, :isbitstype, :isconcretetype, :isdispatchtuple,
+        :ismutabletype, :isprimitivetype, :isstructtype)]...,
+    [f => (2, 2) for f in (:isequal, :isless, :isapprox, :isa)]...,
+    [f => (1, typemax(Int)) for f in (:coalesce, :something, :string, :repr)]...,
+    :cmp => (2, typemax(Int)), :get => (2, typemax(Int)), :haskey => (2, 2),
+    :max => (2, typemax(Int)), :min => (2, typemax(Int)), :minmax => (2, 2),
+    :clamp => (3, 3))
+
+# x += y is x = x .+ y, not .+=, which changes the column.
+const _COMPOUND = Dict{Symbol,Symbol}(Symbol(op, "=") => op for op in
+    (:+, :-, :*, :/, :^, :%, :÷, :&, :|, :⊻))
+
+# What the rewriter found.
+mutable struct _Ctx
+    names::Vector{Symbol}
+    forced::Vector{Symbol}
+    holes::Vector{Any}
+    calls::Vector{Any}
+    usesn::Bool
+    depth::Int
+    verb::Symbol
+    notrap::Bool
+    locals::Dict{Symbol,Any}
+end
+_Ctx(verb::Symbol = :macro) =
+    _Ctx(Symbol[], Symbol[], Any[], Any[], false, 0, verb, false, Dict{Symbol,Any}())
+
+_addcall!(ctx::_Ctx, f) = (f in ctx.calls || push!(ctx.calls, f); nothing)
+
+# The name a path starts with: a.b.c is a.
+_root(e) = e isa Symbol ? e : _root(e.args[1])
+
+# The # cannot appear in a name a user types.
+_colparam(s::Symbol) = Symbol(s, "#col")
+const _NPARAM = Symbol("#n")
+
+_ispath(e) = e isa Symbol || (e isa Expr && e.head === :. && length(e.args) == 2 &&
+    e.args[2] isa QuoteNode && _ispath(e.args[1]))
+
+function _bindnames(p)::Vector{Symbol}
+    p isa Symbol && return [p]
+    p isa Expr || return Symbol[]
+    p.head in (:tuple, :parameters) &&
+        return reduce(vcat, map(_bindnames, p.args); init = Symbol[])
+    p.head in (:(::), :kw, :(=), :...) && return _bindnames(p.args[1])
+    Symbol[]
+end
+
+_dotted(f, args...) = Expr(:., f, Expr(:tuple, args...))
+
+_isbool(x) = x isa Union{Bool,Missing}
+
+_notbool(op::Symbol, x) = _argerror(op, "a condition must be Bool or missing",
+    Text("$(repr(x)) of type $(typeof(x))"), "Use a Bool condition such as x .> 0.")
+
+# The operators && || ! of a macro, one value per row.
+_and(a::Union{Bool,Missing}, b::Union{Bool,Missing}) = a & b
+_and(a, b) = _notbool(:&&, _isbool(a) ? b : a)
+_or(a::Union{Bool,Missing}, b::Union{Bool,Missing}) = a | b
+_or(a, b) = _notbool(:||, _isbool(a) ? b : a)
+_not(a::Union{Bool,Missing}) = !a
+_not(f::Function) = !f
+_not(a) = _notbool(:!, a)
+
+# A short-form definition in an expression is not supported.
+function _isdef(l)
+    Meta.isexpr(l, :where) && (l = l.args[1])
+    Meta.isexpr(l, :(::), 2) && (l = l.args[1])
+    Meta.isexpr(l, :call)
+end
+
+function _nodef(x, ctx::_Ctx)
+    _isdef(x.args[1]) || return
+    _argerror(ctx.verb, "a function definition is not supported in an expression",
+        Text(string(x.args[1])), _STMTFIX)
+end
+
+const _STMTFIX = "Use a comprehension or a function, or compute the value " *
+    "before the macro and write \$name."
+
+# A local that may share memory with a column.
+_marker(s::Symbol) = Symbol("#loc#", s)
+
+# Calls known to make a new array; others may return it.
+const _FRESH = (:copy, :deepcopy, :similar, :zeros, :ones, :fill, :collect, :falses,
+    :trues, :Vector, :Array, :Dict, :Set, :sort, :map, :filter, :reverse, :unique, :vcat,
+    :hcat, :cat)
+const _NEWARRAY = (:vect, :comprehension, :typed_comprehension, :vcat, :hcat, :hvcat,
+    :ncat, :typed_vcat, :typed_hcat, :typed_hvcat, :typed_ncat)
+
+function _isbang(n::Symbol)
+    s = String(n)
+    length(s) > 1 && endswith(s, "!") && !Base.isoperator(n)
+end
+
+_lastname(f) = f isa Symbol ? f : f.args[2].value
+
+# A right side known to be a new array: its name is safe.
+function _isfresh(r)
+    r isa Expr || return false
+    r.head in _NEWARRAY && return true
+    r.head === :ref && length(r.args) == 1 && return true
+    r.head === :. && length(r.args) == 2 && Meta.isexpr(r.args[2], :tuple) && return true
+    r.head === :call || return false
+    f = r.args[1]
+    f === :|> && length(r.args) == 3 && return _isfresh(Expr(:call, r.args[3], r.args[2]))
+    Meta.isexpr(f, :curly) && return f.args[1] isa Symbol && f.args[1] in _FRESH
+    f isa Symbol && (haskey(_DOT, f) || startswith(string(f), ".")) && return true
+    _ispath(f) && _lastname(f) in _FRESH
+end
+
+function _bindlocal!(b::Set{Symbol}, p, rhs, ctx::_Ctx)
+    for n in _bindnames(p)
+        push!(b, n)
+        if _isfresh(rhs)
+            delete!(b, _marker(n))
+        else
+            push!(b, _marker(n))
+            p isa Symbol ? (ctx.locals[n] = rhs) : delete!(ctx.locals, n)
+        end
+    end
+end
+
+# The name a target starts with; any other form is itself.
+function _mroot(t)
+    t isa Symbol && return t
+    t isa QuoteNode && return t.value isa Symbol ? t : nothing
+    t isa Expr || return nothing
+    (t.head === :$ || _isfresh(t)) && return nothing
+    t.head === :ref && return _mroot(t.args[1])
+    t.head === :. && length(t.args) == 2 && t.args[2] isa QuoteNode &&
+        return _mroot(t.args[1])
+    t
+end
+
+_show(x) = replace(replace(string(x), r"#= .*? =#\s*" => ""), r"\s+" => " ")
+
+# What the user wrote; an assignment from its parts.
+const _WRAPLHS = (:(::), :block, :let, :if, :macrocall)
+
+function _gottext(e::Expr)
+    s = _show(e)
+    e.head === :call && return s
+    wrap = Meta.isexpr(e.args[1], _WRAPLHS)
+    occursin("\$(Expr(", s) || wrap || return s
+    l = wrap ? "(" * _show(e.args[1]) * ")" : _show(e.args[1])
+    "$l $(e.head) $(_show(e.args[2]))"
+end
+
+_bindhint(r, ctx::_Ctx) = (rhs = get(ctx.locals, r, nothing);
+    rhs === nothing ? "bind $r to a copy where it is set" :
+    "bind $r to a copy where it is set: $r = copy($rhs)")
+
+# The fix for one form: :rebind, :atdot, :copy or :bang.
+function _mutfix(kind::Symbol, info, r, loc::Bool, ctx::_Ctx)
+    kind === :rebind && return info
+    r isa Expr && return "The target may share memory with an input column. " *
+        "Copy first: write t = copy($(_show(r))), then change t."
+    kind === :atdot && return "Inside @. an assignment is .=, which changes $r in " *
+        "place. Write the value without an assignment."
+    if kind === :copy
+        return loc ? uppercasefirst(_bindhint(r, ctx)) * "." :
+            "Copy first: write t = copy($r), then change t."
+    end
+    n, f, dot = info
+    pre = "Use the form without ! ($(n[1:end-1]) for $n), or "
+    loc ? pre * _bindhint(r, ctx) * "." :
+        pre * "copy first: t = copy($r), then $f$(dot ? "." : "")(t)."
+end
+
+# A change in place of a free or shared name is refused.
+function _nomut(root, e, kind::Symbol, info, bound::Set{Symbol}, ctx::_Ctx)
+    root === nothing && return
+    forced, loc = root isa QuoteNode || root isa Expr, false
+    if !forced
+        if root in bound
+            _marker(root) in bound || return
+            loc = true
+        else
+            root in _RESERVED && return
+        end
+    end
+    fix = _mutfix(kind, info, root, loc, ctx)
+    forced || loc || (fix *= " If $root is a variable you mean to change, write \$$root.")
+    _argerror(ctx.verb, "an expression must not change a name in place",
+        Text(_gottext(e)), fix)
+end
+
+function _checkassign(e::Expr, bound::Set{Symbol}, ctx::_Ctx)
+    h, l = e.head, e.args[1]
+    dotted = startswith(string(h), ".")
+    for t in (Meta.isexpr(l, :tuple) ? l.args : Any[l])
+        (t isa Symbol && !dotted && !ctx.notrap) && continue
+        if t isa Symbol
+            rhs = e.args[2]
+            fix = h === :.= ? "Write $t = $rhs to bind a new value." : "Write " *
+                string(Expr(:(=), t, Expr(:call, Symbol(chop(string(h))), t, rhs))) * "."
+            kind = dotted ? :rebind : :atdot
+            _nomut(t, e, kind, fix, bound, ctx)
+        else
+            _nomut(_mroot(t), e, :copy, nothing, bound, ctx)
+        end
+    end
+end
+
+_isfunlit(a) = Meta.isexpr(a, :->) ||
+    (Meta.isexpr(a, :function) && Meta.isexpr(a.args[1], :tuple))
+
+# Which positional argument a !-function changes.
+function _mutarg(n::Symbol, pos)
+    n in (:filter!, :map!, :broadcast!, :accumulate!, :mergewith!, :unique!) && return 2
+    n in (:sum!, :prod!, :maximum!, :minimum!, :any!, :all!) && length(pos) >= 3 && return 2
+    _isfunlit(pos[1]) && return 2
+    n === :replace! && length(pos) >= 2 &&
+        !(Meta.isexpr(pos[2], :call) && pos[2].args[1] === :(=>)) && return 2
+    1
+end
+
+# A call of f! on a name changes it in place.
+function _checkbang(f, args, e::Expr, bound::Set{Symbol}, ctx::_Ctx;
+                    dot::Bool = false, plain::Bool = false)
+    if f in (:|>, :.|>) && length(args) == 2 && _ispath(args[2]) &&
+       !(_root(args[2]) in bound) && _isbang(_lastname(args[2]))
+        return _nomut(_mroot(args[1]), e, :bang,
+            (String(_lastname(args[2])), args[2], f === :.|>), bound, ctx)
+    end
+    _ispath(f) && !(_root(f) in bound) && _isbang(_lastname(f)) || return
+    pos = filter(!_iskw, args)
+    isempty(pos) && return
+    n = _lastname(f)
+    i = _mutarg(n, pos)
+    plain && i == 2 && (i = 1)
+    i <= length(pos) || return
+    _nomut(_mroot(pos[i]), e, :bang, (String(n), f, dot), bound, ctx)
+end
+
+function _rw(e, bound::Set{Symbol}, ctx::_Ctx)
+    e isa Symbol && return _rwsym(e, bound, ctx)
+    if e isa QuoteNode
+        e.value isa Symbol || return e
+        e.value in ctx.forced || push!(ctx.forced, e.value)
+        return _colparam(e.value)
+    end
+    e isa Expr || return e
+    h, a = e.head, e.args
+    rw(x) = _rw(x, bound, ctx)
+    h !== :(=) && endswith(string(h), "=") && _checkassign(e, bound, ctx)
+    h === :(=) && !(a[1] isa Symbol && !ctx.notrap) &&
+        !_isdef(a[1]) && _checkassign(e, bound, ctx)
+    if h === :$
+        push!(ctx.holes, a[1])
+        v = Symbol("#v", length(ctx.holes))
+        return ctx.notrap ? Expr(:$, v) : v
+    end
+    h === :quote && return e
+    h === :call && return _rwcall(e, bound, ctx)
+    h === :. && return _rwdot(e, bound, ctx)
+    h === :comparison && return _rwchain(e, bound, ctx)
+    if ctx.depth == 0
+        h === :&& && return _dotted(GlobalRef(TableOps, :_and), rw(a[1]), rw(a[2]))
+        h === :|| && return _dotted(GlobalRef(TableOps, :_or), rw(a[1]), rw(a[2]))
+        (h === :if || h === :elseif) && length(a) == 3 &&
+            return _dotted(GlobalRef(Base, :ifelse), map(rw, a)...)
+        (h === :if || h === :elseif) && length(a) == 2 && _argerror(ctx.verb,
+            "an if without an else is not supported in an expression", Text("if"),
+            "Write c ? a : b, with a value for both cases.")
+        h === :string && return _dotted(GlobalRef(Base, :string), map(rw, a)...)
+    end
+    h === :-> && return _rwlambda(e, bound, ctx)
+    h === :function && length(a) == 2 && Meta.isexpr(a[1], :tuple) &&
+        return _rwlambda(e, bound, ctx)
+    h === :do && length(a) == 2 && Meta.isexpr(a[1], :call) &&
+        return Expr(:do, _rwcall(a[1], bound, ctx; plain = true), rw(a[2]))
+    ctx.depth == 0 && !ctx.notrap && haskey(_COMPOUND, h) && a[1] isa Symbol &&
+        return Expr(:(=), a[1], rw(Expr(:call, _COMPOUND[h], a[1], a[2])))
+    h === :let && return _rwlet(e, bound, ctx)
+    h === :block && return _rwblock(e, bound, ctx)
+    h === :generator && return _rwgen(e, bound, ctx)
+    h === :macrocall && return _rwmacro(e, bound, ctx)
+    h === :curly && return e
+    h === :kw && return Expr(:kw, a[1], rw(a[2]))
+    if h === :(=)
+        _nodef(e, ctx)
+        return Expr(:(=), a[1] isa Symbol ? a[1] : rw(a[1]), rw(a[2]))
+    end
+    h in (:for, :while, :function, :macro, :struct, :module, :toplevel) &&
+        _argerror(ctx.verb, "a $h statement is not supported in an expression",
+            Text(string(h)), _STMTFIX)
+    Expr(h, map(rw, a)...)
+end
+
+const _DOTMACROS = (Symbol("@."), Symbol("@__dot__"))
+
+# Inside @. the user dots the calls, so nothing is checked.
+function _rwmacro(e::Expr, bound::Set{Symbol}, ctx::_Ctx)
+    a = e.args
+    m = a[1]
+    Meta.isexpr(m, :., 2) && m.args[1] === :Base && (m = m.args[2])
+    m isa QuoteNode && (m = m.value)
+    old = ctx.notrap
+    m in _DOTMACROS && (ctx.notrap = true)
+    out = Expr(:macrocall, a[1], a[2], [_rw(x, bound, ctx) for x in a[3:end]]...)
+    ctx.notrap = old
+    out
+end
+
+function _rwsym(s::Symbol, bound::Set{Symbol}, ctx::_Ctx)
+    (s in bound || s in _RESERVED) && return s
+    s in ctx.names || push!(ctx.names, s)
+    s
+end
+
+# The verb a macro name stands for: @where is where.
+_rtverb(v::Symbol) = (s = String(v); startswith(s, "@") ? Symbol(s[2:end]) : v)
+
+# The Base function a call head names, or nothing.
+function _headname(f, bound::Set{Symbol})
+    f isa Symbol && return f in bound ? nothing : f
+    Meta.isexpr(f, :., 2) && f.args[1] === :Base && !(:Base in bound) &&
+        f.args[2] isa QuoteNode && f.args[2].value isa Symbol ? f.args[2].value : nothing
+end
+
+_iskw(a) = a isa Expr && a.head in (:parameters, :kw)
+
+const _IDENT = (:(===), :(!==), :≡, :≢)
+
+# An identity test against missing or nothing is checked.
+function _identtrap(name::Symbol, args, new::Function, ctx::_Ctx)
+    name in _IDENT && length(args) == 2 || return nothing
+    for (x, y) in (args, reverse(args))
+        (y in (:missing, :nothing) && !(x in (:missing, :nothing))) || continue
+        fn = y === :missing ? :ismissing : :isnothing
+        fix = (name in (:(!==), :≢) ? ".!" : "") * "$fn.($x)"
+        text = string(Expr(:call, name, args...))
+        return Expr(:call, GlobalRef(TableOps, :_trapcall), QuoteNode(_rtverb(ctx.verb)),
+                    GlobalRef(Base, name), text, fix, new()...)
+    end
+    nothing
+end
+
+# A call that tests one value is checked when it runs (D20).
+function _trapexpr(e::Expr, bound::Set{Symbol}, ctx::_Ctx)
+    f, args = e.args[1], e.args[2:end]
+    name = _headname(f, bound)
+    name === nothing && return nothing
+    ref = GlobalRef(TableOps, :_trapcall)
+    verb, text = QuoteNode(_rtverb(ctx.verb)), string(e)
+    pos = filter(!_iskw, args)
+    lo, hi = get(_WHOLE, name, (0, -1))
+    if lo <= length(pos) <= hi
+        _addcall!(ctx, f)
+        kws = Any[x for a in args if _iskw(a)
+                    for x in (a.head === :parameters ? a.args : [a])]
+        call = Expr(:call, ref)
+        isempty(kws) ||
+            push!(call.args, Expr(:parameters, [_rw(x, bound, ctx) for x in kws]...))
+        dargs = copy(args)
+        if name in (:get, :haskey)
+            i = findfirst(!_iskw, dargs)
+            name === :get && Meta.isexpr(dargs[i], :->) &&
+                (i = findnext(!_iskw, dargs, i + 1))
+            dargs[i] = Expr(:call, :Ref, dargs[i])
+        end
+        fix = string(Expr(:., f, Expr(:tuple, dargs...)))
+        push!(call.args, verb, f, text, fix, [_rw(a, bound, ctx) for a in pos]...)
+        return call
+    end
+    f isa Symbol || return nothing
+    _identtrap(name, args, () -> [_rw(a, bound, ctx) for a in args], ctx)
+end
+
+_wholecol(verb::Symbol, got::String, fix::String) = _argerror(verb,
+    "a test on a whole column gives one value, not one per row", Text(got),
+    "Write $fix to test each value.")
+
+_hasvec(f, args::Tuple) = any(a -> a isa AbstractVector, args)
+function _hasvec(::typeof(get), args::Tuple)
+    k = !isempty(args) && args[1] isa Function ? 3 : 2
+    length(args) >= k && args[k] isa AbstractVector
+end
+_hasvec(::typeof(haskey), args::Tuple) = length(args) > 1 && args[2] isa AbstractVector
+
+# The call of f, refused when an argument is a vector.
+function _trapcall(verb::Symbol, f, text::String, fix::String, args...; kw...)
+    _hasvec(f, args) && _wholecol(verb, text, fix)
+    f(args...; kw...)
+end
+
+# Base.:+ is the operator +.
+function _baseop(f, bound::Set{Symbol})
+    Meta.isexpr(f, :., 2) && f.args[1] === :Base && !(:Base in bound) &&
+        f.args[2] isa QuoteNode || return f
+    op = f.args[2].value
+    haskey(_DOT, op) || op in (:in, :∈, :∉) ? op : f
+end
+
+# plain: the call heads a do block, so it stays as it is.
+function _rwcall(e::Expr, bound::Set{Symbol}, ctx::_Ctx; plain::Bool = false)
+    f, args = _baseop(e.args[1], bound), e.args[2:end]
+    rw(x) = _rw(x, bound, ctx)
+    _checkbang(f, args, e, bound, ctx; plain)
+    if !plain && ctx.depth == 0 && !ctx.notrap
+        t = _trapexpr(e, bound, ctx)
+        t === nothing || return t
+    end
+    if f isa Symbol && !(f in bound)
+        if ctx.depth == 0 && !plain
+            f === :! && length(args) == 1 &&
+                return _dotted(GlobalRef(TableOps, :_not), rw(args[1]))
+            haskey(_DOT, f) && return Expr(:call, _DOT[f], map(rw, args)...)
+            if (f === :in || f === :∈ || f === :∉) && length(args) == 2
+                return _dotted(GlobalRef(Base, f === :∉ ? f : :in), rw(args[1]),
+                    Expr(:call, GlobalRef(Base, :Ref), rw(args[2])))
+            end
+        end
+        if f === :n && isempty(args)
+            ctx.usesn = true
+            return _NPARAM
+        end
+    end
+    if _ispath(f) && !(_root(f) in bound)
+        (f isa Symbol && (Base.isoperator(f) || f === :in)) || _addcall!(ctx, f)
+        return Expr(:call, f, map(rw, args)...)
+    end
+    Expr(:call, rw(f), map(rw, args)...)
+end
+
+function _rwdot(e::Expr, bound::Set{Symbol}, ctx::_Ctx)
+    a = e.args
+    rw(x) = _rw(x, bound, ctx)
+    if length(a) == 2 && a[2] isa Expr && a[2].head === :tuple
+        f = a[1]
+        _checkbang(f, a[2].args, e, bound, ctx; dot = true)
+        if _ispath(f) && !(_root(f) in bound)
+            (f isa Symbol && Base.isoperator(f)) || _addcall!(ctx, f)
+        else
+            f = rw(f)
+        end
+        return _dotted(f, map(rw, a[2].args)...)
+    end
+    Expr(:., rw(a[1]), a[2])
+end
+
+# One link of a chain, from its rewritten sides l and r.
+function _rwlink(op::Symbol, l, r, ol, or, ctx::_Ctx)
+    haskey(_DOT, op) && return Expr(:call, _DOT[op], l, r)
+    op in (:in, :∈, :∉) && return _dotted(GlobalRef(Base, op === :∉ ? op : :in), l,
+        Expr(:call, GlobalRef(Base, :Ref), r))
+    if op === :isa && !ctx.notrap
+        _addcall!(ctx, :isa)
+        return Expr(:call, GlobalRef(TableOps, :_trapcall), QuoteNode(_rtverb(ctx.verb)),
+                    :isa, string(Expr(:call, :isa, ol, or)), "isa.($ol, $or)", l, r)
+    end
+    t = ctx.notrap ? nothing : _identtrap(op, Any[ol, or], () -> Any[l, r], ctx)
+    t === nothing ? Expr(:call, op, l, r) : t
+end
+
+# A middle term is bound once, so it is computed once.
+function _rwchain(e::Expr, bound::Set{Symbol}, ctx::_Ctx)
+    a = e.args
+    terms = Any[_rw(x, bound, ctx) for x in a[1:2:end]]
+    if ctx.depth > 0
+        return Expr(:comparison,
+            [isodd(i) ? terms[(i + 1) ÷ 2] : a[i] for i in eachindex(a)]...)
+    end
+    ops, orig = a[2:2:end], a[1:2:end]
+    lets = Expr[]
+    for i in 2:length(terms) - 1
+        terms[i] isa Union{Symbol,Number} && continue
+        g = Symbol("#c", i)
+        push!(lets, Expr(:(=), g, terms[i]))
+        terms[i] = g
+    end
+    parts = [_rwlink(ops[i], terms[i], terms[i + 1], orig[i], orig[i + 1], ctx)
+             for i in eachindex(ops)]
+    body = foldl((x, y) -> Expr(:call, :.&, x, y), parts)
+    isempty(lets) ? body : Expr(:let, Expr(:block, lets...), body)
+end
+
+# Inside a lambda the operators are not dotted.
+function _rwlambda(e::Expr, bound::Set{Symbol}, ctx::_Ctx)
+    ctx.depth += 1
+    body = _rw(e.args[2], union(bound, _bindnames(e.args[1])), ctx)
+    ctx.depth -= 1
+    Expr(e.head, e.args[1], body)
+end
+
+function _rwlet(e::Expr, bound::Set{Symbol}, ctx::_Ctx)
+    bs = e.args[1]
+    bs = bs isa Expr && bs.head === :block ? bs.args : [bs]
+    b = copy(bound)
+    out = Any[]
+    for x in bs
+        if x isa Expr && x.head === :(=)
+            _nodef(x, ctx)
+            push!(out, Expr(:(=), x.args[1], _rw(x.args[2], b, ctx)))
+            _bindlocal!(b, x.args[1], x.args[2], ctx)
+        else
+            push!(out, x)
+            union!(b, _bindnames(x))
+        end
+    end
+    Expr(:let, Expr(:block, out...), _rw(e.args[2], b, ctx))
+end
+
+_isassign(x) = x isa Expr && x.head === :(=) &&
+    (x.args[1] isa Symbol || Meta.isexpr(x.args[1], :tuple))
+
+# A name declared local binds from there on.
+function _rwlocal!(y, b::Set{Symbol}, ctx::_Ctx)
+    _isassign(y) || (union!(b, _bindnames(y)); return y)
+    out = Expr(:(=), y.args[1], _rw(y.args[2], b, ctx))
+    _bindlocal!(b, y.args[1], y.args[2], ctx)
+    out
+end
+
+# A name assigned in a block is local to it from there on.
+function _rwblock(e::Expr, bound::Set{Symbol}, ctx::_Ctx)
+    b = copy(bound)
+    out = Any[]
+    for x in e.args
+        if _isassign(x)
+            _checkassign(x, b, ctx)
+            push!(out, Expr(:(=), x.args[1], _rw(x.args[2], b, ctx)))
+            _bindlocal!(b, x.args[1], x.args[2], ctx)
+        elseif Meta.isexpr(x, :local)
+            push!(out, Expr(:local, [_rwlocal!(y, b, ctx) for y in x.args]...))
+        else
+            push!(out, _rw(x, b, ctx))
+        end
+    end
+    Expr(:block, out...)
+end
+
+function _rwiter!(s, b::Set{Symbol}, ctx::_Ctx)
+    if Meta.isexpr(s, :filter)
+        its = Any[_rwiter!(x, b, ctx) for x in s.args[2:end]]
+        return Expr(:filter, _rw(s.args[1], b, ctx), its...)
+    end
+    Meta.isexpr(s, :(=)) || return _rw(s, b, ctx)
+    it = _rw(s.args[2], b, ctx)
+    union!(b, _bindnames(s.args[1]))
+    Expr(:(=), s.args[1], it)
+end
+
+function _rwgen(e::Expr, bound::Set{Symbol}, ctx::_Ctx)
+    ctx.depth += 1
+    b = copy(bound)
+    specs = Any[_rwiter!(s, b, ctx) for s in e.args[2:end]]
+    out = Expr(:generator, _rw(e.args[1], b, ctx), specs...)
+    ctx.depth -= 1
+    out
+end
