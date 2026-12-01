@@ -1039,3 +1039,16 @@ end
     end
     @test all(c -> 800 <= c <= 1200, firsts)
 end
+
+@testset "slice, slice_min and slice_max without their argument" begin
+    @test_throws("slice: rows are required. Got no rows. " *
+                 "Write slice(t, 2:3), or t |> slice(2:3).", slice())
+    for f in (slice_min, slice_max)
+        v = nameof(f)
+        m = "$v: a column is required. Got no column. " *
+            "Write $v(t, :a), or t |> $v(:a)."
+        @test_throws m f()
+        @test_throws m f(; n = 2)
+        @test_throws m f(; n = 2, with_ties = false)
+    end
+end

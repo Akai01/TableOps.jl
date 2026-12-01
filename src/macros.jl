@@ -981,9 +981,20 @@ function _mrun(f, cand, pos::Tuple, kwn::Tuple, kwv::Tuple)
     if cand !== _UNDEF && _istable(cand)
         return _mapply(f, _table(cand, verb), Base.tail(pos), kwn, kwv)
     end
+    if !isempty(pos) && !(pos[1] isa Union{_NameRef,_Later,_MSpec}) && _istable(pos[1])
+        return _mapply(f, _table(pos[1], verb), Base.tail(pos), kwn, kwv)
+    end
+    if verb === :where && !isempty(pos) && pos[1] isa _MSpec && _nocols(pos[1])
+        v = pos[1].lam(pos[1].vals...)
+        _istable(v) && return _mapply(f, _table(v, verb), Base.tail(pos), kwn, kwv)
+        pos = (v isa Function ? v : Returns(v), Base.tail(pos)...)
+    end
     _plain(pos) && _plain(kwv) && return f(pos...; NamedTuple{kwn}(kwv)...)
     t -> _mapply(f, _table(t, verb), pos, kwn, kwv)
 end
+
+# A spec that names no column and has no n().
+_nocols(m::_MSpec) = isempty(m.names) && !m.wantn && m.kind !== :n
 
 # No column reference in it: the function form's own pipe.
 _plain(rs::Tuple) = !any(r -> r isa Union{_NameRef,_Later,_MSpec}, rs)
@@ -1011,10 +1022,11 @@ otherwise the variable of that name, so `cols = [:a, :b]` and `@select(t, cols)`
 `startswith("re")`, `of_type(Real)`, `everything()` and a function of the name are written
 as in the function form. A range of columns `a:c` is an error, and so is a bare name that
 is not a column but holds a function (write `\$pred` to use `pred` as a predicate). The
-first argument is the table when it is a bare name of a variable that holds a table;
-otherwise every argument is a column and the result is the pipe form, a function of a
-table. A keyword `new = old` renames while selecting. Always write `@select(t, a)` with
-parentheses: without them the macro takes the rest of the line.
+first argument is the table when it is a table when the code runs (a variable that
+holds one, or a call that returns one, as in `@select(load(), store)`); otherwise every
+argument is a column and the result is the pipe form, a function of a table. A keyword
+`new = old` renames while selecting. Always write `@select(t, a)` with parentheses:
+without them the macro takes the rest of the line.
 
 # Examples
 ```jldoctest

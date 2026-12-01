@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Macros `@arrange`, `@distinct`, `@slice`, `@slice_head`, `@slice_tail`, `@slice_min`,
   `@slice_max`, `@slice_sample`, `@group_by`, `@ungroup` and `@tally` with bare column
   names; keyword values (`n`, `rng`, `name`, ...) are ordinary Julia values.
+- In a macro, a first argument that is a table when the code runs is the table, also a
+  call that returns one (`@select(load(), store)`); `pull()`, `slice()`, `slice_min()` and
+  `slice_max()` without their argument are an `ArgumentError`.
 - Column pickers print as written: `everything()`, `of_type(Int64)`,
   `except(:a, "b")`.
 - `group_by`, `ungroup` and `GroupedTable`: the group index is computed once;

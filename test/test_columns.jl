@@ -573,3 +573,8 @@ end
         "or :a => each(f) to apply f to each element."
     @test_throws DomainError mutate(t; c = :a => each(x -> sqrt(-x)))  # user errors pass
 end
+
+@testset "pull without a column" begin
+    @test_throws("pull: a column is required. Got no column. " *
+                 "Write pull(t, :a), or t |> pull(:a).", pull())
+end

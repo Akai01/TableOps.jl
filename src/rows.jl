@@ -456,6 +456,8 @@ function slice(rows)
     r = copy(_rownumbers(rows))
     t -> _slice(_table(t, :slice), r)
 end
+slice() = _argerror(:slice, "rows are required", Text("no rows"),
+    "Write slice(t, 2:3), or t |> slice(2:3).")
 
 function _checkn(verb::Symbol, n)
     n === nothing && _argerror(verb, "n is required", Text("no n"),
@@ -614,6 +616,9 @@ function slice_min(col; n = 1, with_ties = true)
     c, k, w = _minmaxargs(:slice_min, col, n, with_ties)
     t -> _slice_minmax(:slice_min, _table(t, :slice_min), c, k, w, false)
 end
+slice_min(; n = 1, with_ties = true) = _argerror(:slice_min,
+    "a column is required", Text("no column"),
+    "Write slice_min(t, :a), or t |> slice_min(:a).")
 
 """
     slice_max(t, col; n = 1, with_ties = true)
@@ -670,6 +675,9 @@ function slice_max(col; n = 1, with_ties = true)
     c, k, w = _minmaxargs(:slice_max, col, n, with_ties)
     t -> _slice_minmax(:slice_max, _table(t, :slice_max), c, k, w, true)
 end
+slice_max(; n = 1, with_ties = true) = _argerror(:slice_max,
+    "a column is required", Text("no column"),
+    "Write slice_max(t, :a), or t |> slice_max(:a).")
 
 _slice_minmax(verb::Symbol, t::Table, col::Symbol, n::Int, ties::Bool, desc::Bool) =
     _take(t, _minmax_rows(verb, t, col, n, ties, desc))

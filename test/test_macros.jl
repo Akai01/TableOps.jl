@@ -2156,3 +2156,61 @@ end
     @test msg(() -> macroexpand(@__MODULE__, :(@slice(dt, 1:n())))) == m
     @test msg(() -> macroexpand(@__MODULE__, :(@slice(dt, [1, n() - 1])))) == m
 end
+
+@testset "a table-valued first argument is the table (Q13)" begin
+    mk() = dt
+    @test same_table(@select(mk(), store), select(dt, :store))
+    @test same_table(@select(mk(), :store), select(dt, :store))
+    @test same_table(@arrange(mk(), revenue), arrange(dt, :revenue))
+    @test same_table(@group_by(mk(), store), group_by(dt, :store))
+    @test same_table(@tally(mk()), tally(dt))
+    @test same_table(@tally(mk(), store), tally(dt, :store))
+    @test same_table(@distinct(mk()), distinct(dt))
+    @test same_table(@distinct(mk(), store), distinct(dt, :store))
+    @test same_table(@relocate(mk(), revenue), relocate(dt, :revenue))
+    @test same_table(@rename(mk(), rev = revenue), rename(dt; rev = :revenue))
+    @test same_table(@mutate(mk(), z = revenue * 2),
+                     mutate(dt; z = :revenue => (x -> x .* 2)))
+    @test @pull(mk(), revenue) == dt.revenue
+    @test same_table(@select(mk(), store; r = revenue), select(dt, :store; r = :revenue))
+    # a computed picker is not a table: still a pipe
+    key = 1
+    f(k) = :store
+    p = @select(f(key))
+    @test p isa Function
+    @test same_table(dt |> p, select(dt, :store))
+    @test @arrange(f(key)) isa Function
+    @test @group_by(f(key)) isa Function
+end
+
+@testset "no argument of pull, slice, slice_min, slice_max" begin
+    @test msg(() -> @pull()) == msg(() -> pull())
+    @test msg(() -> @slice()) == msg(() -> slice())
+    @test msg(() -> @slice_min()) == msg(() -> slice_min())
+    @test msg(() -> @slice_max()) == msg(() -> slice_max())
+    @test msg(() -> @slice_min(; n = 2)) == msg(() -> slice_min(; n = 2))
+    @test msg(() -> @pull()) ==
+        "pull: a column is required. Got no column. Write pull(t, :a), or t |> pull(:a)."
+    @test msg(() -> @slice()) ==
+        "slice: rows are required. Got no rows. Write slice(t, 2:3), or t |> slice(2:3)."
+end
+
+@testset "@where: a call that returns a table is the table" begin
+    mk() = dt
+    mkg() = gt
+    cond = where(dt, :revenue => each(>(6)))
+    @test same_table(@where(mk(), revenue > 6), cond)
+    @test same_table(@where(mk(), revenue > 6, store == "A"),
+                     where(dt, :revenue => each(>(6)), :store => each(==("A"))))
+    @test same_table(@where(mkg(), sum(revenue) > 10), @where(gt, sum(revenue) > 10))
+    # evaluated once
+    calls = Ref(0)
+    cnt() = (calls[] += 1; dt)
+    @where(cnt(), revenue > 6)
+    @test calls[] == 1
+    # a column-free condition that is not a table is unchanged
+    @test msg(() -> @where(dt, true)) == msg(() -> where(dt, true))
+    flag = false
+    @test nrow(@where(dt, flag)) == 0
+    @test msg(() -> dt |> @where(true)) == msg(() -> dt |> where(true))
+end

@@ -255,6 +255,8 @@ function pull(col)
     _colname(:pull, col)
     t -> pull(t, col)
 end
+pull() = _argerror(:pull, "a column is required", Text("no column"),
+    "Write pull(t, :a), or t |> pull(:a).")
 
 _colname(verb::Symbol, x::Union{Symbol,AbstractString}) = Symbol(x)
 _colname(verb::Symbol, x) = _argerror(verb, "needs a column name", x,
