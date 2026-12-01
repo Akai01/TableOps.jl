@@ -850,16 +850,15 @@ end
     @test nrow(where(group_by(Table(; a = [1, 2], x = [missing, missing]), :a),
                      :x => each(>(1)))) == 0
     @test nrow(where(group_by(Table(; a = [1, 2], x = [1, 2]), :a), :x => each(>(5)))) == 0
-    # no groups: acts as an ungrouped empty table
+    # no groups: the conditions run zero times, so no rows; names are checked
     @test msg(() -> where(Table(; a = Int[], x = Int[]), :x => (x -> sum(x) > 1))) !==
         nothing
-    @test msg(() -> where(gz, :x => (x -> sum(x) > 1))) ==
-        msg(() -> where(Table(; a = Int[], x = Int[]), :x => (x -> sum(x) > 1)))
+    @test same_table(where(gz, :x => (x -> sum(x) > 1)), gz)
     ez = Table(; a = Int[], x = Int[])
     @test msg(() -> where(ez, :zz => each(>(1)))) !== nothing
     @test msg(() -> where(gz, :zz => each(>(1)))) == msg(() -> where(ez, :zz => each(>(1))))
     @test msg(() -> where(ez, t -> 5)) !== nothing
-    @test msg(() -> where(gz, t -> 5)) == msg(() -> where(ez, t -> 5))
+    @test same_table(where(gz, t -> 5), gz)
     # Unicode and spaced names
     gu = group_by(Table(; 組 = ["a", "b", "a"], var"unit price" = [1, 2, 3]), :組)
     @test where(gu, Symbol("unit price") => each(>(1))).組 == ["b", "a"]
@@ -1101,12 +1100,11 @@ end
         "where: a condition on columns must give one value per row. Got condition 1 " *
         "gave true for 5 rows. Write :x => each(f) to test each value, or a function " *
         "of the table such as t -> … for one value for the whole table."
-    # a grouped table with no rows acts as an ungrouped one
+    # a grouped table with no rows has no groups, so no rows (SQL HAVING)
     ge = group_by(Table(; g = Int[], x = Int[]), :g)
-    @test msg(() -> where(ge, :x => G(x -> true))) ==
-        "where: a condition on columns must give one value per row. Got condition 1 " *
-        "gave true for 0 rows. Write :x => each(f) to test each value, or a function " *
-        "of the table such as t -> … for one value for the whole table."
+    r = where(ge, :x => G(x -> true))
+    @test r isa GroupedTable && nrow(r) == 0 && names(r) == [:g, :x]
+    @test eltype(r.g) === Int && eltype(r.x) === Int
     @test where(ge, :x => G(x -> Bool[])).x == Int[]
     check_grouped_input_unchanged(x -> where(x, :x => G(x -> sum(x) > 6)), gx)
 end

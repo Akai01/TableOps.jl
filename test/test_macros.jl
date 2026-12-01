@@ -235,7 +235,7 @@ end
            :isfile, :isdir, :islink, :isfifo, :issocket, :isblockdev, :ischardev, :ismount,
            :issetuid, :issetgid, :issticky, :isbits, :isimmutable, :ismutable,
            :isabstracttype, :isbitstype, :isconcretetype, :isdispatchtuple,
-           :ismutabletype, :isprimitivetype, :isstructtype)
+           :ismutabletype, :isprimitivetype, :isstructtype, :issingletontype)
     for f in one
         @test body(Expr(:call, f, :x)) == tc(f, "$f(x)", "$f.(x)", :x)
         @test body(Expr(:call, f, :x, :y)) == Expr(:call, f, :x, :y)
@@ -1021,8 +1021,9 @@ end
     s = @specof(t, :where, x < y)
     @test s.first == [:x, :y] && s.second isa G && s.second([1, 5], [3, 4]) == [true, false]
     @test @specof(t, :where, n() > 1) isa TableOps._RowsFn
-    # a literal passes through, so where reports it (D13)
-    @test @specof(t, :where, true) === true
+    # a literal Bool is a condition without columns, as a variable is
+    @test @specof(t, :where, true) isa Returns{Bool}
+    @test @specof(t, :where, false)(1) === false
     @test @specof(t, :mutate, sum(:y)) == (:y => sum)
     @test @specof(t, :mutate, n()) isa TableOps._RowsFn{typeof(identity)}
     s = @specof(t, :mutate, x + 1)
@@ -1838,10 +1839,11 @@ gt = group_by(dt, :store)               # A holds 10.0 and 20.0, B holds 5.0
         msg(() -> where(dt, :revenue => (r -> sum(r) > 10)))
     @test msg(() -> dt |> @where(sum(revenue) > 10)) ==
         msg(() -> @where(dt, sum(revenue) > 10))
-    # a grouped table with no rows acts as a table
+    # a grouped table with no rows has no groups, so no rows, as in SQL
     ge = group_by(Table(; store = String[], revenue = Float64[]), :store)
-    @test msg(() -> @where(ge, sum(revenue) > 10)) ==
-        msg(() -> where(ge, :revenue => (r -> sum(r) > 10)))
+    y = @where(ge, sum(revenue) > 10)
+    @test y isa GroupedTable && nrow(y) == 0 && names(y) == [:store, :revenue]
+    @test same_table(y, ge)
 end
 
 @testset "@mutate" begin
@@ -2211,11 +2213,29 @@ end
     cnt() = (calls[] += 1; dt)
     @where(cnt(), revenue > 6)
     @test calls[] == 1
-    # a column-free condition that is not a table is unchanged
-    @test msg(() -> @where(dt, true)) == msg(() -> where(dt, true))
+    # a call of a table function is the table, decided when the macro expands
+    c = where(dt, :revenue => each(>(6)))
+    @test same_table(@where(group_by(dt, :store), revenue > 6),
+                     where(group_by(dt, :store), :revenue => each(>(6))))
+    @test @where(group_by(dt, :store), revenue > 6) isa GroupedTable
+    @test same_table(@where(ungroup(gt), revenue > 6), c)
+    @test same_table(@where(Table(dt), revenue > 6), c)
+    @test same_table(@where(TableOps.Table(dt), revenue > 6), c)
+    @test same_table(@where(TableOps.select(dt, :revenue), revenue > 6),
+                     where(select(dt, :revenue), :revenue => each(>(6))))
+    @test same_table(@where(mutate(dt; r = :revenue => (r -> r .* 2)), r > 12),
+                     where(mutate(dt; r = :revenue => (r -> r .* 2)),
+                           :r => each(>(12))))
+    @test same_table(@where(group_by(dt, :store), sum(revenue) > 10),
+                     @where(gt, sum(revenue) > 10))
+    @test same_table(@where(as_table(dt), revenue > 6), c)
+    # any other call is a condition, so the macro gives a function of a table
+    @test @where(identity(dt), revenue > 6) isa Function
+    # a literal Bool acts as a variable holding it (the function form refuses it)
+    @test same_table(@where(dt, true), dt)
     flag = false
     @test nrow(@where(dt, flag)) == 0
-    @test msg(() -> dt |> @where(true)) == msg(() -> dt |> where(true))
+    @test nrow(dt |> @where(false)) == 0
 end
 
 @testset "@summarize" begin
@@ -2308,4 +2328,280 @@ end
         [10.0, 1.67]
     # mutate is sequential
     @test @mutate(dt, a = revenue * 2, b = a + 1).b == [21.0, 41.0, 11.0]
+end
+
+mx(ex) = msg(() -> macroexpand(@__MODULE__, ex))
+
+@testset "grouped input" begin
+    @check_macro(mutate(gt; c = :revenue => cumsum), @mutate(gt, c = cumsum(revenue)))
+    @test @mutate(gt, k = n()).k == [2, 2, 1]
+    @test @mutate(gt, share = revenue / sum(revenue)).share == [1 / 3, 2 / 3, 1.0]
+    @test @where(gt, n() > 1).date == [1, 2]
+    @test @where(gt, t -> sum(t.revenue) > 10).date == [1, 2]
+    @test @where(gt, sum(revenue) > 10).date == [1, 2]
+    @test @where(gt, revenue == maximum(revenue)).date == [2, 1]
+    @check_macro(select(gt, :store, :revenue), @select(gt, store, revenue))
+    @test @select(gt, -date) isa GroupedTable
+    @check_macro(rename(gt; rev = :revenue), @rename(gt, rev = revenue))
+    @test @pull(gt, revenue) == [10.0, 20.0, 5.0]
+    @test gt |> @slice_head(n = 1) |> nrow == 2
+end
+
+@testset "tables of other kinds" begin
+    nt = (a = [1, 2, 3], b = [4.0, 5.0, 6.0])
+    @test @mutate(nt, c = a + b).c == [5.0, 7.0, 9.0]
+    @test @where(nt, a > 1).a == [2, 3]
+    @test (nt |> @select(b)) isa Table
+    rows = [(a = 1, b = 2), (a = 3, b = 4)]
+    @test @where(rows, a > 1).b == [4]
+    @test @summarize(rows, s = sum(a)).s == [4]
+    # a variable that holds a vector is not a table
+    v = [1, 2]
+    tb = Table(; a = [5, 6])
+    @test @slice(tb, v).a == [5, 6]
+    @test (tb |> @slice(v)).a == [5, 6]
+end
+
+@testset "names with spaces and Unicode" begin
+    t = Table(; var"unit price" = [1.0, 2.0], var"größe" = [3, 4], 変数 = [5, 6])
+    @test @mutate(t, v = var"unit price" * 2).v == [2.0, 4.0]
+    @test @mutate(t, var"new col" = größe + 変数).var"new col" == [8, 10]
+    @test @select(t, var"unit price", 変数) |> names == [Symbol("unit price"), :変数]
+    @test @summarize(t, s = sum(var"unit price")).s == [3.0]
+    @test @where(t, var"unit price" > 1).größe == [4]
+    @test @rename(t, a = var"unit price") |> names == [:a, :größe, :変数]
+    @test @arrange(t, desc(var"unit price")).größe == [4, 3]
+    @test @mutate(t, v = :変数 + 1).v == [6, 7]
+    @test msg(() -> @mutate(t, v = :变数 + 1)) ==
+        "mutate: column not found. Got :变数. " *
+        "Available columns: Symbol(\"unit price\"), :größe, :変数."
+end
+
+@testset "nested macros and pipes" begin
+    r = dt |> @where(revenue > 6) |> @group_by(store) |>
+        @summarize(total = sum(revenue), n = n())
+    @test r.store == ["A"] && r.total == [30.0] && r.n == [2]
+    r = @summarize(@group_by(@where(dt, revenue > 1), store), n = n())
+    @test r.n == [2, 1]
+    @test (@mutate(dt, v = (@. revenue + 1))).v == [11.0, 21.0, 6.0]
+    @test @mutate(dt, v = revenue .+ 1).v == [11.0, 21.0, 6.0]
+    # a first argument that is not a name: pipe form
+    @test Table(; a = [1, 2]) |> @where(a > 1) |> nrow == 1
+end
+
+@testset "a literal Bool in @where" begin
+    # the same path as a variable that holds it
+    on, off = true, false
+    @test same_table(@where(dt, true), dt)
+    @test same_table(@where(dt, true), @where(dt, on))
+    @test nrow(@where(dt, false)) == 0 && names(@where(dt, false)) == names(dt)
+    @test same_table(@where(dt, false), @where(dt, off))
+    @test same_table(dt |> @where(true), dt)
+    @test nrow(dt |> @where(false)) == 0
+    @test same_table(@where(dt, true), where(dt, Returns(true)))
+    @test same_table(@where(dt, revenue > 6, true), @where(dt, revenue > 6))
+    @test nrow(@where(dt, revenue > 6, false)) == 0
+    # a grouped table keeps every group, or none
+    y = @where(gt, true)
+    @test y isa GroupedTable && same_table(y, gt)
+    y = @where(gt, false)
+    @test y isa GroupedTable && nrow(y) == 0 && names(y) == names(dt)
+    @test same_table(gt |> @where(true), gt)
+    @test nrow(gt |> @where(false)) == 0
+    # no columns, no rows
+    @test same_table(Table() |> @where(true), Table())
+    @test same_table(@where(Table(), false), Table())
+    e = Table(; g = Int[], x = Float64[])
+    @test same_table(@where(e, true), e)
+    # the function form is unchanged
+    @test msg(() -> where(dt, true)) ==
+        "where: not a valid condition. Got true. Use :flag (a Bool column), " *
+        ":col => f, [:a, :b] => f, :col => each(f) or a function of the table such as " *
+        "t -> t.x .> 1."
+end
+
+@testset "@where on a grouped table with no rows (HAVING)" begin
+    e = Table(; g = Int[], x = Float64[])
+    g0 = group_by(e, :g)
+    y = @where(g0, sum(x) > 3)
+    @test y isa GroupedTable && nrow(y) == 0 && names(y) == [:g, :x]
+    @test getfield(y, :keys) == getfield(g0, :keys)
+    @test eltype(pull(y, :g)) === Int && eltype(pull(y, :x)) === Float64
+    @test same_table(y, g0)
+    @test same_table(g0 |> @where(sum(x) > 3), g0)
+    @test same_table(@where(g0, n() > 0), g0)
+    @test same_table(@where(g0, x > 1, sum(x) > 3), g0)
+    @test same_table(@where(g0, sum(x) > 3, n() > 1), g0)
+    @test same_table(where(g0, t -> sum(t.x) > 3), g0)
+    @test same_table(where(g0, :x => each(>(1)), t -> sum(t.x) > 3), g0)
+    @test same_table(where(g0, :x => each(>(1))), g0)
+    # the conditions run zero times: a reduction of nothing is not reached
+    for f in (maximum, minimum, first, last)
+        @test same_table(@where(g0, x == f(x)), g0)
+    end
+    @test same_table(@where(g0, x == extrema(x)[1]), g0)
+    @test same_table(where(g0, t -> t.x .== maximum(t.x)), g0)
+    g2 = group_by(Table(; a = Int[], b = String[], x = Float64[]), :a, :b)
+    @test same_table(@where(g2, x == maximum(x)), g2)
+    @test same_table(where(g2, t -> t.x .== maximum(t.x)), g2)
+    @test getfield(getfield(@where(g2, x == maximum(x)), :index), :ngroups) == 0
+    @test eltype(pull(@where(g2, x == maximum(x)), :b)) === String
+    # mistakes in the names still show
+    @test msg(() -> @where(g0, zzz > 1)) == "where: a name is neither a column nor a " *
+        "variable. Got :zzz. Available columns: :g, :x. " *
+        "To use a variable, define it before this call."
+    @test msg(() -> where(g0, :zzz => each(>(1)))) ==
+        "where: column not found. Got :zzz. Available columns: :g, :x."
+    # a table has no groups: a value for the whole table is still an error
+    @test msg(() -> @where(e, sum(x) > 3)) ==
+        "where: a condition on columns must give one value per row. Got condition 1 " *
+        "gave false for 0 rows. Write :x => each(f) to test each value, or a function " *
+        "of the table such as t -> … for one value for the whole table."
+end
+
+@testset "edge cases" begin
+    @test msg(() -> Table() |> @mutate(v = 1)) == msg(() -> mutate(Table(); v = 1))
+    @test msg(() -> @mutate(Table(), v = 1)) == msg(() -> mutate(Table(); v = 1))
+    e = Table(; g = Int[], x = Float64[])
+    r = @mutate(e, v = x + 1, k = n())
+    @test eltype(r.v) === Float64 && r.k == Int[]
+    ge = group_by(e, :g)
+    @test nrow(@mutate(ge, k = n())) == 0
+    @test nrow(@where(ge, n() > 0)) == 0
+    @test @select(e, x) |> names == [:x]
+    one = Table(; x = [1.5])
+    @test @summarize(one, s = sum(x), n = n()).n == [1]
+    @test @mutate(one, y = x / n()).y == [1.5]
+    miss = Table(; x = [missing, missing])
+    @test @summarize(miss, n = n()).n == [2]
+    @test isequal(@mutate(miss, y = x + 1).y, [missing, missing])
+    @test nrow(@where(miss, x > 1)) == 0
+    nan = Table(; x = [NaN, 1.0])
+    @test @where(nan, x > 0).x == [1.0]
+    @test isequal(@where(nan, isnan.(x)).x, [NaN])
+    @test @mutate(nan, y = x == x).y == [false, true]
+    # === compares whole vectors, so it is refused (D20)
+    @test msg(() -> @mutate(nan, y = x === x)) ==
+        "mutate: a test on a whole column gives one value, not one per row. " *
+        "Got x === x. Write x .=== x to test each value."
+    @test @mutate(nan, y = x .=== x).y == [true, true]
+    wide = Table(; a = [1], b = [2])
+    @test (wide |> @select(a)) |> names == [:a]
+    # one-row tables and a single group
+    @test @summarize(group_by(one, :x), n = n()).n == [1]
+end
+
+@testset "expansion errors" begin
+    @test mx(:(@select(dt, store:revenue))) ==
+        "@select: a range of columns is not supported. Got store:revenue. Name the " *
+        "columns, or use a picker such as startswith(\"a\") or of_type(Int)."
+    @test mx(:(@group_by(dt, -a:b))) ==
+        "@group_by: a range of columns is not supported. Got -a:b. Name the " *
+        "columns, or use a picker such as startswith(\"a\") or of_type(Int)."
+    @test mx(:(@arrange(dt, desc(revenue + 1)))) ==
+        "@arrange: desc takes a column name. Got desc(revenue + 1). " *
+        "Compute the key with mutate first, then sort by its name."
+    @test mx(:(@summarize(dt, sum(revenue)))) ==
+        "@summarize: a specification needs a name. Got sum(revenue). " *
+        "Write name = sum(revenue). If it is the table, pipe it: " *
+        "sum(revenue) |> @summarize(name = ...)."
+    @test mx(:(@mutate(dt, revenue * 2))) ==
+        "@mutate: a specification needs a name. Got revenue * 2. " *
+        "Write name = revenue * 2. If it is the table, pipe it: " *
+        "revenue * 2 |> @mutate(name = ...)."
+    @test mx(:(@mutate(dt, a = 1, a = 2))) ==
+        "@mutate: a name is given twice. Got :a. Give each result its own name."
+    @test mx(Expr(:macrocall, Symbol("@mutate"), nothing, :dt,
+                  Expr(:(=), Expr(:$, :name), 1))) ==
+        "@mutate: the left side of = must be a plain name. Got \$name. " *
+        "Write name = value, or var\"my name\" = value."
+    @test mx(:(@slice_head(dt; n = 1, n = 2))) ==
+        "@slice_head: a name is given twice. Got :n. Give each result its own name."
+    @test mx(:(@mutate(dt, v = for i in 1:2; end))) ==
+        "@mutate: a for statement is not supported in an expression. Got for. " *
+        "Use a comprehension or a function, or compute the value before the macro " *
+        "and write \$name."
+    @test mx(:(@mutate(dt, v = (g(u) = u + 1)))) ==
+        "@mutate: a function definition is not supported in an expression. Got g(u). " *
+        "Use a comprehension or a function, or compute the value before the macro " *
+        "and write \$name."
+    @test mx(:(@where(dt, if revenue > 1; true; end))) ==
+        "@where: an if without an else is not supported in an expression. Got if. " *
+        "Write c ? a : b, with a value for both cases."
+    @test mx(:(@where(dt, (@. ismissing(revenue))))) === nothing
+    @test mx(:(@mutate(dt, v = sort!(revenue)))) ==
+        "@mutate: an expression must not change a name in place. Got sort!(revenue). " *
+        "Use the form without ! (sort for sort!), or copy first: t = copy(revenue), " *
+        "then sort!(t). If revenue is a variable you mean to change, write \$revenue."
+    @test mx(:(@mutate(dt, v = (revenue .+= 1)))) ==
+        "@mutate: an expression must not change a name in place. Got revenue .+= 1. " *
+        "Write revenue = revenue .+ 1. If revenue is a variable you mean to change, " *
+        "write \$revenue."
+    @test mx(Meta.parse("@mutate(dt, v = sort!(\$buf))")) === nothing
+    @test mx(:(@select(dt; 1 + 2))) ==
+        "@select: a keyword must be written name = value. Got 1 + 2. Write name = value."
+    @test mx(:(@select(dt; n))) === nothing
+    @test mx(:(@select(dt, a))) === nothing
+    @test mx(:(@mutate(dt, v = x + 1))) === nothing
+end
+
+@testset "run-time errors" begin
+    # && of a non-Bool is an error, not a bitwise result (R5)
+    @test msg(() -> @where(dt, revenue && true)) ==
+        "&&: a condition must be Bool or missing. Got 10.0 of type Float64. " *
+        "Use a Bool condition such as x .> 0."
+    @test msg(() -> @mutate(dt, j = !date)) ==
+        "!: a condition must be Bool or missing. Got 1 of type Int64. " *
+        "Use a Bool condition such as x .> 0."
+    @test msg(() -> @select(dt, reveneu)) ==
+        "select: a name is neither a column nor a variable. Got :reveneu. " *
+        "Did you mean :revenue? To use a variable, define it before this call."
+    @test msg(() -> @select(dt, store, zzzzzz)) ==
+        "select: a name is neither a column nor a variable. Got :zzzzzz. " *
+        "Available columns: :store, :date, :revenue. " *
+        "To use a variable, define it before this call."
+    @test msg(() -> @select(dt, :zzzzzz)) ==
+        "select: column not found. Got :zzzzzz. Available columns: :store, :date, :revenue."
+    @test msg(() -> @where(dt, reveneu > 1)) ==
+        "where: a name is neither a column nor a variable. Got :reveneu. " *
+        "Did you mean :revenue? To use a variable, define it before this call."
+    @test msg(() -> @summarize(dt, s = sum(reveneu))) ==
+        "summarize: a name is neither a column nor a variable. Got :reveneu. " *
+        "Did you mean :revenue? To use a variable, define it before this call."
+    @test msg(() -> @arrange(dt, reveneu)) ==
+        "arrange: a name is neither a column nor a variable. Got :reveneu. " *
+        "Did you mean :revenue? To use a variable, define it before this call."
+    # the function form's own errors come through unchanged
+    @test msg(() -> @where(dt, revenue)) == msg(() -> where(dt, :revenue))
+    @test msg(() -> @select(dt, -zzzzzz)) ==
+        "select: a name is neither a column nor a variable. Got :zzzzzz. " *
+        "Available columns: :store, :date, :revenue. " *
+        "To use a variable, define it before this call."
+    @test msg(() -> @slice_head(dt; n = -1)) == msg(() -> slice_head(dt; n = -1))
+    @test msg(() -> @where(dt, revenue > 1; x = 2)) == msg(() -> where(dt; x = 2))
+    @test msg(() -> dt |> @select(zzzzzz)) ==
+        "select: a name is neither a column nor a variable. Got :zzzzzz. " *
+        "Available columns: :store, :date, :revenue. " *
+        "To use a variable, define it before this call."
+    @test msg(() -> @select(dt, count)) ==
+        "select: a name is not a column. Got :count. Available columns: :store, :date, " *
+        ":revenue. To use the function as a predicate, write \$count."
+    @test msg(() -> @mutate(dt, j = ismissing(revenue))) ==
+        "mutate: a test on a whole column gives one value, not one per row. " *
+        "Got ismissing(revenue). Write ismissing.(revenue) to test each value."
+    @test msg(() -> dt |> @mutate(j = ismissing(revenue + 1))) ==
+        "mutate: a test on a whole column gives one value, not one per row. " *
+        "Got ismissing(revenue + 1). Write ismissing.(revenue + 1) to test each value."
+    @test msg(() -> @where(gt, Base.isapprox(revenue, 5.0))) ==
+        "where: a test on a whole column gives one value, not one per row. Got " *
+        "Base.isapprox(revenue, 5.0). Write Base.isapprox.(revenue, 5.0) to test each " *
+        "value."
+    @test msg(() -> @mutate(dt, j = Base.issingletontype(revenue))) ==
+        "mutate: a test on a whole column gives one value, not one per row. Got " *
+        "Base.issingletontype(revenue). " *
+        "Write Base.issingletontype.(revenue) to test each value."
+    @test_throws ArgumentError (5 |> @select(a))
+    @test msg(() -> 5 |> @select(a)) == msg(() -> TableOps._table(5, :select))
+    # mutate: a group column
+    @test msg(() -> @mutate(gt, store = 1)) == msg(() -> mutate(gt; store = 1))
 end

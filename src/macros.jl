@@ -12,7 +12,7 @@ const _WHOLE = Dict{Symbol,Tuple{Int,Int}}(
         :ispath, :isfile, :isdir, :islink, :isfifo, :issocket, :isblockdev, :ischardev,
         :ismount, :issetuid, :issetgid, :issticky, :isbits, :isimmutable, :ismutable,
         :isabstracttype, :isbitstype, :isconcretetype, :isdispatchtuple,
-        :ismutabletype, :isprimitivetype, :isstructtype)]...,
+        :ismutabletype, :isprimitivetype, :isstructtype, :issingletontype)]...,
     [f => (2, 2) for f in (:isequal, :isless, :isapprox, :isa)]...,
     [f => (1, typemax(Int)) for f in (:coalesce, :something, :string, :repr)]...,
     :cmp => (2, typemax(Int)), :get => (2, typemax(Int)), :haskey => (2, 2),
@@ -834,6 +834,7 @@ _known(t::Tuple) = filter(x -> !(x isa _Undef), t)
 
 # Code that builds one spec; it runs in the user's scope.
 function _specexpr(verb::Symbol, e)
+    verb === :where && e isa Bool && return Expr(:call, GlobalRef(Base, :Returns), e)
     (e isa Expr || e isa Symbol || e isa QuoteNode) || return e
     Meta.isexpr(e, :->) && return e
     Meta.isexpr(e, :call, 3) && e.args[1] === :(=>) &&
@@ -964,13 +965,26 @@ function _noearlier(verb::Symbol, kws)
     end
 end
 
+# A call of a function that returns a table.
+const _TABLEFNS = Set{Symbol}([setdiff(keys(_MODES), [:pull])...,
+                               :summarise, :Table, :as_table])
+
+function _tablecall(e)
+    Meta.isexpr(e, :call) || return false
+    f = e.args[1]
+    Meta.isexpr(f, :., 2) && f.args[1] === :TableOps && f.args[2] isa QuoteNode &&
+        (f = f.args[2].value)
+    f isa Symbol && f in _TABLEFNS
+end
+
 function _expand(verb::Symbol, args)
     pmode, kmode = _MODES[verb]
     pos, kws = _split(verb, args)
     named = pmode === :spec && verb !== :where
     verb === :slice && foreach(_nofn, pos)
     given = !isempty(pos) && !(pos[1] isa Symbol) && (Meta.isexpr(pos[1], :macrocall) ||
-        named || length(pos) > get(_PIPEARITY, verb, typemax(Int)))
+        named || length(pos) > get(_PIPEARITY, verb, typemax(Int)) ||
+        verb === :where && _tablecall(pos[1]))
     tbl = given ? popfirst!(pos) : nothing
     if named
         for (i, x) in enumerate(pos)
@@ -1193,12 +1207,15 @@ macro mutate(args...) _expand(:mutate, args) end
 read. Always write `@where(t, a)` with parentheses: without them the macro takes the rest
 of the line. A condition on columns gives one value per row; a condition on variables only
 (`@where(t, debug)`) or `n()` (`@where(gt, n() > 1)`) gives one value for the whole table,
-or the whole group. On a grouped table a condition on columns may give one value per group
-too: `@where(g, sum(revenue) > 10)` keeps whole groups, as SQL `HAVING` does; on a table
-without groups it is an error. The function form `where` has no such rule: it takes
-one value per row, and `t -> sum(t.x) > 3` is its HAVING. A first condition that names no
-column and returns a table is the table (see [`@select`](@ref)); in a stored pipe it is
-evaluated when the pipe is built, the other conditions each time it is applied.
+or the whole group (`true` and `false` keep every row or none). On a grouped table a
+condition on columns may give one value per group too: `@where(g, sum(revenue) > 10)`
+keeps whole groups, as SQL `HAVING` does; on a table without groups it is an error. The
+function form `where` has no such rule: it takes one value per row, and
+`t -> sum(t.x) > 3` is its HAVING. A first condition that names no
+column and returns a table is the table (see [`@select`](@ref)), and so is a call of a
+TableOps function that returns a table, such as `group_by(t, :g)`; for any other call write
+`\$(f(x))` or pipe. In a stored pipe a first condition that is a table is evaluated when
+the pipe is built, the other conditions each time it is applied.
 
 # Examples
 ```jldoctest

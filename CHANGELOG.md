@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one value given a whole column (`ismissing(x)`) is an error that names the dotted fix.
   On a grouped table `@where` with a single value per group (`sum(revenue) > 10`) keeps or
   drops whole groups, as SQL `HAVING`; the function form `where` needs `t -> sum(t.x) > 10`
-  for that.
+  for that. `@where(t, true)` and `@where(t, false)` keep every row or none.
 - Macros `@arrange`, `@distinct`, `@slice`, `@slice_head`, `@slice_tail`, `@slice_min`,
   `@slice_max`, `@slice_sample`, `@group_by`, `@ungroup`, `@summarize`, `@summarise` and
   `@tally` with bare column names; keyword values (`n`, `rng`, `name`, ...) are ordinary
@@ -54,8 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `slice`, `slice_head`, `slice_tail`, `slice_min`, `slice_max`, `slice_sample` and
   `arrange` on a grouped table: the slice verbs run per group and return the rows
   group by group; `arrange(…; by_group = true)` orders by group first. On a grouped
-  table with no rows, `mutate`, `where`, the `slice_*` verbs and `arrange` act as on
-  an ungrouped table with no rows.
+  table with no rows, `mutate`, the `slice_*` verbs and `arrange` act as on an
+  ungrouped table with no rows, and `where` returns no rows without running its
+  conditions.
 - `summarize` (alias `summarise`): one value per group, group columns first; a table
   that is not grouped is one group, also with no rows; each result must be one value,
   and a vector, even of length 1, is an error; `grouped_reduce` is the

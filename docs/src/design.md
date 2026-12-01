@@ -154,8 +154,10 @@ Verbs keep the groups and their order. A verb that would break the grouping is a
 error naming the fix (`ungroup` first): `select` without a group column, and
 `mutate` of a group column. `rename` of a group column, also `select(new = :g)`,
 renames the key. `distinct` adds the group columns to its picks, keys first, as
-dplyr does. On a grouped table with no rows, `mutate`, `where`, the `slice_*`
-verbs and `arrange` behave as on an ungrouped table with no rows *(own choice)*.
+dplyr does. On a grouped table with no rows, `mutate`, the `slice_*` verbs
+and `arrange` behave as on an ungrouped table with no rows *(own choice)*; `where`
+does not run its conditions (there is no group) and returns no rows, but still reports a
+name that is not a column (see `where` below).
 
 `group_by` needs at least one column and replaces any earlier grouping; a key
 whose element type has no order (`Complex`, `Any`) needs `sort = false`. Groups
@@ -311,7 +313,8 @@ bind_rows(ts...; id = nothing)           bind_cols(ts...)
   `islink`, `isfifo`, `issocket`, `isblockdev`, `ischardev`, `ismount`,
   `issetuid`, `issetgid`, `issticky`), the value and type tests (`isbits`,
   `isimmutable`, `ismutable`, `isabstracttype`, `isbitstype`, `isconcretetype`,
-  `isdispatchtuple`, `ismutabletype`, `isprimitivetype`, `isstructtype`), and
+  `isdispatchtuple`, `ismutabletype`, `isprimitivetype`, `isstructtype`,
+  `issingletontype`), and
   with two arguments `isequal`, `isless`, `isapprox` and `isa` (`x isa T`);
   `coalesce`, `something`, `string`, `repr`, `cmp`, `max`, `min`, `minmax` and
   `clamp` with a vector among the arguments; `get` and `haskey` with a vector as
@@ -404,7 +407,10 @@ bind_rows(ts...; id = nothing)           bind_cols(ts...)
   :store)`, for every verb), both decided when the code runs. In `@mutate` and
   `@summarize` any unnamed first expression that is not a bare name is the
   table. In `@where` a first condition that names no column and whose value is a
-  table is the table. Otherwise every argument is a column or a value, and the
+  table is the table, and so is a call of a TableOps function that returns a table
+  (`@where(group_by(t, :g), sum(x) > 1)`; `Table`, `as_table` and the verbs, not
+  `pull`), decided when the macro expands; for any other call write
+  `$(f(x))` or pipe. Otherwise every argument is a column or a value, and the
   macro returns the pipe form, a function of a table. In a stored pipe (`p =
   @where(flag(), revenue > 1)`) such a column-free first condition is evaluated
   once, when the pipe is built; the other conditions are evaluated for each
@@ -438,7 +444,10 @@ bind_rows(ts...; id = nothing)           bind_cols(ts...)
   group. The macro rewrites operators element by element and refuses the
   whole-column predicates (`ismissing(x)`, `isequal(x, v)`, `isapprox(x, y)`,
   …), so its one value is an aggregate the user wrote. On a grouped table with
-  no rows the result has no rows, as in SQL.
+  no rows the conditions are not evaluated (there is no group), so the result
+  has no rows, as in SQL; a name that is not a column is still reported. In the
+  macro a literal `true` or `false` is a condition on no column, like a variable
+  that holds it: it keeps every row or none (the function form refuses it).
 - **Grouping:** all `missing` keys form one group, listed last. In `distinct`
   and `tally`, `missing` is one key as well, so the verbs agree; `distinct` keeps
   the first occurrence, in the original order (see Order) *(own choice)*.

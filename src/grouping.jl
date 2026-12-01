@@ -575,8 +575,6 @@ function _where(gt::GroupedTable, specs::Vector{ColSpec})::GroupedTable
     isempty(specs) && return gt
     gi = getfield(gt, :index)
     t = getfield(gt, :parent)
-    # No groups means no rows: use the plain path.
-    gi.ngroups == 0 && return _rewrap(gt, _where(t, specs), getfield(gt, :keys))
     keep = fill(true, nrow(t))
     for (k, s) in enumerate(specs)
         st = _gsorted(t, gi, _needed(s, t), :where)
