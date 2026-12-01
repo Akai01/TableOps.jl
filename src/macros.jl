@@ -34,9 +34,92 @@ mutable struct _Ctx
     verb::Symbol
     notrap::Bool
     locals::Dict{Symbol,Any}
+    assigned::Vector{Symbol}
+    known::Vector{Symbol}
 end
-_Ctx(verb::Symbol = :macro) =
-    _Ctx(Symbol[], Symbol[], Any[], Any[], false, 0, verb, false, Dict{Symbol,Any}())
+_Ctx(verb::Symbol = :macro) = _Ctx(Symbol[], Symbol[], Any[], Any[], false, 0, verb, false,
+    Dict{Symbol,Any}(), Symbol[], Symbol[])
+
+# A name assigned and not bound yet is local to its scope.
+function _noteassign!(ctx::_Ctx, target, bound::Set{Symbol})
+    for n in _bindnames(target)
+        (n in bound || n in ctx.assigned || n in _RESERVED) || push!(ctx.assigned, n)
+    end
+end
+
+# Run f, collecting the names it assigns.
+function _scope(f::Function, ctx::_Ctx)
+    old = ctx.assigned
+    ctx.assigned = Symbol[]
+    r = f()
+    mine = ctx.assigned
+    ctx.assigned = old
+    r, mine
+end
+
+# A name read anywhere in the expression is not local.
+_unread(names, ctx::_Ctx) = filter(n -> !(n in ctx.names || n in ctx.known), names)
+
+_withlocals(body, names) =
+    isempty(names) ? body : Expr(:block, Expr(:local, names...), body)
+
+# The first assignment or ! call in e; $ is an escape.
+function _findassign(e)
+    e isa Expr || return nothing
+    h = e.head
+    h in (:quote, :$) && return nothing
+    endswith(string(h), "=") && return e
+    if h === :call || (h === :. && length(e.args) == 2 && Meta.isexpr(e.args[2], :tuple))
+        f = e.args[1]
+        _ispath(f) && _isbang(_lastname(f)) && return e
+        f in (:|>, :.|>) && length(e.args) == 3 && _ispath(e.args[3]) &&
+            _isbang(_lastname(e.args[3])) && return e
+    end
+    if h === :generator
+        r = _findassign(e.args[1])
+        r === nothing || return r
+        return _findspec(e.args[2:end])
+    end
+    if h === :let
+        bs = e.args[1]
+        bs = bs isa Expr && bs.head === :block ? bs.args : [bs]
+        for b in bs
+            r = _findassign(Meta.isexpr(b, :(=)) ? b.args[2] : b)
+            r === nothing || return r
+        end
+        return _findassign(e.args[2])
+    end
+    for a in e.args
+        r = _findassign(a)
+        r === nothing || return r
+    end
+    nothing
+end
+
+# The iterators of a generator bind, they do not assign.
+function _findspec(specs)
+    for sp in specs
+        if Meta.isexpr(sp, :filter)
+            r = _findassign(sp.args[1])
+            r === nothing && (r = _findspec(sp.args[2:end]))
+        elseif Meta.isexpr(sp, :(=))
+            r = _findassign(sp.args[2])
+        else
+            r = _findassign(sp)
+        end
+        r === nothing || return r
+    end
+    nothing
+end
+
+# Every branch runs for every row, so no change is allowed.
+function _nobranch(e::Expr, ctx::_Ctx)
+    a = _findassign(e)
+    a === nothing && return
+    _argerror(ctx.verb, "an assignment or a ! call inside a condition or branch is " *
+        "not supported in an expression", Text(_gottext(a)), "Both branches run for " *
+        "every row. Compute the values before, for example a = …; b = …; c ? a : b.")
+end
 
 _addcall!(ctx::_Ctx, f) = (f in ctx.calls || push!(ctx.calls, f); nothing)
 
@@ -270,10 +353,13 @@ function _rw(e, bound::Set{Symbol}, ctx::_Ctx)
     h === :. && return _rwdot(e, bound, ctx)
     h === :comparison && return _rwchain(e, bound, ctx)
     if ctx.depth == 0
-        h === :&& && return _dotted(GlobalRef(TableOps, :_and), rw(a[1]), rw(a[2]))
-        h === :|| && return _dotted(GlobalRef(TableOps, :_or), rw(a[1]), rw(a[2]))
-        (h === :if || h === :elseif) && length(a) == 3 &&
-            return _dotted(GlobalRef(Base, :ifelse), map(rw, a)...)
+        if h === :&& || h === :|| || ((h === :if || h === :elseif) && length(a) == 3)
+            out = h === :&& ? _dotted(GlobalRef(TableOps, :_and), rw(a[1]), rw(a[2])) :
+                h === :|| ? _dotted(GlobalRef(TableOps, :_or), rw(a[1]), rw(a[2])) :
+                _dotted(GlobalRef(Base, :ifelse), map(rw, a)...)
+            _nobranch(e, ctx)
+            return out
+        end
         (h === :if || h === :elseif) && length(a) == 2 && _argerror(ctx.verb,
             "an if without an else is not supported in an expression", Text("if"),
             "Write c ? a : b, with a value for both cases.")
@@ -294,6 +380,7 @@ function _rw(e, bound::Set{Symbol}, ctx::_Ctx)
     h === :kw && return Expr(:kw, a[1], rw(a[2]))
     if h === :(=)
         _nodef(e, ctx)
+        _noteassign!(ctx, a[1], bound)
         return Expr(:(=), a[1] isa Symbol ? a[1] : rw(a[1]), rw(a[2]))
     end
     h in (:for, :while, :function, :macro, :struct, :module, :toplevel) &&
@@ -329,7 +416,7 @@ _rtverb(v::Symbol) = (s = String(v); startswith(s, "@") ? Symbol(s[2:end]) : v)
 # The Base function a call head names, or nothing.
 function _headname(f, bound::Set{Symbol})
     f isa Symbol && return f in bound ? nothing : f
-    Meta.isexpr(f, :., 2) && f.args[1] === :Base && !(:Base in bound) &&
+    Meta.isexpr(f, :., 2) && f.args[1] in (:Base, :Core) && !(f.args[1] in bound) &&
         f.args[2] isa QuoteNode && f.args[2].value isa Symbol ? f.args[2].value : nothing
 end
 
@@ -337,23 +424,43 @@ _iskw(a) = a isa Expr && a.head in (:parameters, :kw)
 
 const _IDENT = (:(===), :(!==), :≡, :≢)
 
-# An identity test against missing or nothing is checked.
+# An operand of a dotted test, in parentheses if needed.
+const _LOWOPS = (:(==), :(!=), :≠, :<, :(<=), :≤, :>, :(>=), :≥, :≈, :≉, :&, :|, :⊻,
+                 :in, :∈, :∉, :isa, :(===), :(!==), :≡, :≢)
+_lit(x) = x isa Union{Expr,Symbol,QuoteNode} ? string(x) : repr(x)
+_operand(x) = x isa Expr && (!(x.head in (:call, :ref, :., :vect, :tuple)) ||
+    (x.head === :call && x.args[1] in _LOWOPS)) ? "($x)" : _lit(x)
+
+# The identity operator a head names, with any module path.
+function _identname(f, bound::Set{Symbol})
+    if f isa Symbol
+        return f in _IDENT && !(f in bound) ? f : nothing
+    end
+    _ispath(f) && !(_root(f) in bound) && _lastname(f) in _IDENT ? _lastname(f) : nothing
+end
+
+# An identity test of a column is one value; it is checked.
 function _identtrap(name::Symbol, args, new::Function, ctx::_Ctx)
     name in _IDENT && length(args) == 2 || return nothing
+    neg = name in (:(!==), :≢)
+    fix = (neg ? ".!==" : ".===")
+    fix = "$(_operand(args[1])) $fix $(_operand(args[2]))"
     for (x, y) in (args, reverse(args))
         (y in (:missing, :nothing) && !(x in (:missing, :nothing))) || continue
         fn = y === :missing ? :ismissing : :isnothing
-        fix = (name in (:(!==), :≢) ? ".!" : "") * "$fn.($x)"
-        text = string(Expr(:call, name, args...))
-        return Expr(:call, GlobalRef(TableOps, :_trapcall), QuoteNode(_rtverb(ctx.verb)),
-                    GlobalRef(Base, name), text, fix, new()...)
+        fix = (neg ? ".!" : "") * "$fn.($(_lit(x)))"
+        break
     end
-    nothing
+    Expr(:call, GlobalRef(TableOps, :_trapcall), QuoteNode(_rtverb(ctx.verb)),
+         GlobalRef(Base, name), string(Expr(:call, name, args...)), fix, new()...)
 end
 
 # A call that tests one value is checked when it runs (D20).
 function _trapexpr(e::Expr, bound::Set{Symbol}, ctx::_Ctx)
     f, args = e.args[1], e.args[2:end]
+    op = _identname(f, bound)
+    new() = [_rw(a, bound, ctx) for a in args]
+    op === nothing || return _identtrap(op, args, new, ctx)
     name = _headname(f, bound)
     name === nothing && return nothing
     ref = GlobalRef(TableOps, :_trapcall)
@@ -378,20 +485,22 @@ function _trapexpr(e::Expr, bound::Set{Symbol}, ctx::_Ctx)
         push!(call.args, verb, f, text, fix, [_rw(a, bound, ctx) for a in pos]...)
         return call
     end
-    f isa Symbol || return nothing
-    _identtrap(name, args, () -> [_rw(a, bound, ctx) for a in args], ctx)
+    nothing
 end
 
 _wholecol(verb::Symbol, got::String, fix::String) = _argerror(verb,
     "a test on a whole column gives one value, not one per row", Text(got),
     "Write $fix to test each value.")
 
-_hasvec(f, args::Tuple) = any(a -> a isa AbstractVector, args)
+# An array or skipmissing stands for a whole column.
+_isbulk(a) = a isa AbstractArray || a isa Base.SkipMissing
+
+_hasvec(f, args::Tuple) = any(_isbulk, args)
 function _hasvec(::typeof(get), args::Tuple)
     k = !isempty(args) && args[1] isa Function ? 3 : 2
-    length(args) >= k && args[k] isa AbstractVector
+    length(args) >= k && _isbulk(args[k])
 end
-_hasvec(::typeof(haskey), args::Tuple) = length(args) > 1 && args[2] isa AbstractVector
+_hasvec(::typeof(haskey), args::Tuple) = length(args) > 1 && _isbulk(args[2])
 
 # The call of f, refused when an argument is a vector.
 function _trapcall(verb::Symbol, f, text::String, fix::String, args...; kw...)
@@ -493,9 +602,9 @@ end
 # Inside a lambda the operators are not dotted.
 function _rwlambda(e::Expr, bound::Set{Symbol}, ctx::_Ctx)
     ctx.depth += 1
-    body = _rw(e.args[2], union(bound, _bindnames(e.args[1])), ctx)
+    body, mine = _scope(() -> _rw(e.args[2], union(bound, _bindnames(e.args[1])), ctx), ctx)
     ctx.depth -= 1
-    Expr(e.head, e.args[1], body)
+    Expr(e.head, e.args[1], _withlocals(body, _unread(mine, ctx)))
 end
 
 function _rwlet(e::Expr, bound::Set{Symbol}, ctx::_Ctx)
@@ -535,6 +644,7 @@ function _rwblock(e::Expr, bound::Set{Symbol}, ctx::_Ctx)
         if _isassign(x)
             _checkassign(x, b, ctx)
             push!(out, Expr(:(=), x.args[1], _rw(x.args[2], b, ctx)))
+            _noteassign!(ctx, x.args[1], b)
             _bindlocal!(b, x.args[1], x.args[2], ctx)
         elseif Meta.isexpr(x, :local)
             push!(out, Expr(:local, [_rwlocal!(y, b, ctx) for y in x.args]...))
@@ -560,7 +670,221 @@ function _rwgen(e::Expr, bound::Set{Symbol}, ctx::_Ctx)
     ctx.depth += 1
     b = copy(bound)
     specs = Any[_rwiter!(s, b, ctx) for s in e.args[2:end]]
-    out = Expr(:generator, _rw(e.args[1], b, ctx), specs...)
+    body, mine = _scope(() -> _rw(e.args[1], b, ctx), ctx)
     ctx.depth -= 1
-    out
+    Expr(:generator, _withlocals(body, _unread(mine, ctx)), specs...)
+end
+
+# The value of a bare name that is not a variable.
+struct _Undef end
+const _UNDEF = _Undef()
+
+# A bare name in a pick position, decided per table.
+# Abstract fields: 0.23 s a call site, not 0.42 s.
+struct _NameRef
+    name::Symbol
+    val::Any
+end
+
+# A pick built from other picks once the table is known.
+# Abstract fields: 0.23 s a call site, not 0.42 s.
+struct _Later
+    f::Any
+    args::Tuple
+end
+
+# Marks a column in the values a spec closes over.
+struct _Col end
+
+# A spec of bare names, decided once the table is known.
+# Abstract fields: 0.23 s a call site, not 0.42 s.
+struct _MSpec
+    kind::Symbol
+    names::Vector{Symbol}
+    forced::Vector{Bool}
+    vals::Tuple
+    lam::Function
+    wantn::Bool
+    fast::Any
+    calls::Tuple
+end
+
+_MSpec(kind::Symbol, names::Tuple, forced::Tuple, vals::Tuple, lam, wantn::Bool, fast,
+       calls::Tuple) = _MSpec(kind, collect(Symbol, names),
+    collect(Bool, forced), vals, lam, wantn, fast, calls)
+
+# The function of a spec; columns fill the _Col places.
+struct _MacroFn{W,L,V<:Tuple,C<:Tuple} <: Function
+    lam::L
+    vals::V
+    calls::C
+end
+_MacroFn{W}(lam::L, vals::V, calls::C) where {W,L,V<:Tuple,C<:Tuple} =
+    _MacroFn{W,L,V,C}(lam, vals, calls)
+
+_fill(::Tuple{}, ::Tuple) = ()
+_fill(v::Tuple{_Col,Vararg{Any}}, c::Tuple) = (c[1], _fill(Base.tail(v), Base.tail(c))...)
+_fill(v::Tuple, c::Tuple) = (v[1], _fill(Base.tail(v), c)...)
+
+(f::_MacroFn{false})(cols::AbstractVector...) = f.lam(_fill(f.vals, cols)...)
+(f::_MacroFn{true})(cols::AbstractVector...) =
+    f.lam(length(cols[1]), _fill(f.vals, cols)...)
+
+# The function of n() in a spec without columns.
+struct _NFn{L,V<:Tuple,C<:Tuple} <: Function
+    lam::L
+    vals::V
+    calls::C
+end
+(f::_NFn)(n::Int) = f.lam(n, f.vals...)
+
+# The functions an expression calls, for ColSpec.calls.
+_calls(f::_MacroFn) = f.calls
+_calls(f::_NFn) = f.calls
+
+_hascol(t::Table, n::Symbol) = haskey(getfield(t, :lookup), n)
+_hascol(t::GroupedTable, n::Symbol) = _hascol(getfield(t, :parent), n)
+
+# A function in a pick position is read as a missing column.
+function _unknown(verb::Symbol, name::Symbol, t, isfun::Bool = false)
+    nms = names(t)
+    near = _suggest(name, nms)
+    hint = near === nothing ? _available(nms) : "Did you mean $(repr(near))?"
+    isfun ? _argerror(verb, "a name is not a column", name,
+        "$hint To use the function as a predicate, write \$$name.") :
+        _argerror(verb, "a name is neither a column nor a variable", name,
+            "$hint To use a variable, define it before this call.")
+end
+
+# new: the columns that earlier mutate specs made.
+_deref(x, t, verb::Symbol, new::Vector{Symbol}) = x
+function _deref(r::_NameRef, t, verb::Symbol, new::Vector{Symbol})
+    (r.name in new || _hascol(t, r.name)) && return r.name
+    r.val === _UNDEF && _unknown(verb, r.name, t)
+    r.val isa Function && _unknown(verb, r.name, t, true)
+    r.val
+end
+_deref(l::_Later, t, verb::Symbol, new::Vector{Symbol}) =
+    l.f(map(a -> _deref(a, t, verb, new), l.args)...)
+
+function _deref(m::_MSpec, t, verb::Symbol, new::Vector{Symbol})
+    k = length(m.names)
+    iscol = falses(k)
+    for i in 1:k
+        n = m.names[i]
+        if n in new || _hascol(t, n)
+            iscol[i] = true
+        elseif m.forced[i]
+            _notfound(verb, n, names(t))
+        elseif m.vals[i] === _UNDEF
+            _unknown(verb, n, t)
+        end
+    end
+    m.kind === :n && return _RowsFn(identity)
+    cols = m.names[iscol]
+    if k == 1 && length(cols) == 1
+        m.kind === :name && return cols[1]
+        m.kind === :call1 && m.fast isa Function &&
+            return cols[1] => _having(verb, m.fast)
+    end
+    if isempty(cols)
+        m.wantn && return _RowsFn(_NFn(m.lam, m.vals, m.calls))
+        v = m.lam(m.vals...)
+        return verb === :where && !(v isa Function) ? Returns(v) : v
+    end
+    vals = Tuple(iscol[i] ? _Col() : m.vals[i] for i in 1:k)
+    cols => _having(verb, _MacroFn{m.wantn}(m.lam, vals, m.calls))
+end
+
+# A column condition of @where may give one value per group.
+_having(verb::Symbol, f) = verb === :where && f isa Function ? _GroupCond(f) : f
+_calls(c::_GroupCond) = _calls(c.f)
+
+_ref(name::Symbol) = GlobalRef(TableOps, name)
+
+# The variable's value, or _UNDEF when it is not defined.
+_valueof(s::Symbol) = Expr(:if, Expr(:isdefined, s), s, _ref(:_UNDEF))
+
+_atom(e) = e isa Symbol ? !(e in _RESERVED) : e isa QuoteNode && e.value isa Symbol
+
+_macroname(verb::Symbol) = Symbol("@", verb)
+
+# The kind of a spec decides what _deref may turn it into.
+function _kind(e)
+    e == Expr(:call, :n) && return :n
+    _atom(e) && return :name
+    if Meta.isexpr(e, :call, 2) && _ispath(e.args[1]) && _atom(e.args[2])
+        f = e.args[1]
+        h = _headname(f, Set{Symbol}())
+        (h in (:in, :∈) || haskey(_DOT, h) || haskey(_WHOLE, h)) || return :call1
+    end
+    :general
+end
+
+# The call heads that exist in the user's scope, as a tuple.
+function _callsexpr(calls)
+    vals = Any[c isa Symbol ? _valueof(c) :
+        Expr(:if, Expr(:isdefined, _root(c)),
+             Expr(:try, Expr(:block, c), Symbol("#e"), Expr(:block, _ref(:_UNDEF))),
+             _ref(:_UNDEF)) for c in calls]
+    Expr(:call, _ref(:_known), Expr(:tuple, vals...))
+end
+
+_known(t::Tuple) = filter(x -> !(x isa _Undef), t)
+
+# Code that builds one spec; it runs in the user's scope.
+function _specexpr(verb::Symbol, e)
+    (e isa Expr || e isa Symbol || e isa QuoteNode) || return e
+    Meta.isexpr(e, :->) && return e
+    Meta.isexpr(e, :call, 3) && e.args[1] === :(=>) &&
+        return _later(GlobalRef(Base, :Pair), _pickexpr(verb, e.args[2]), e.args[3])
+    ctx = _Ctx(_macroname(verb))
+    _rw(e, Set{Symbol}(), ctx)
+    names0 = ctx.names
+    ctx = _Ctx(_macroname(verb))
+    ctx.known = names0
+    body = _rw(e, Set{Symbol}(), ctx)
+    kind = _kind(e)
+    names = vcat(ctx.names, ctx.forced)
+    params = vcat(ctx.names, [_colparam(s) for s in ctx.forced])
+    body = _withlocals(body, _unread(ctx.assigned, ctx))
+    ctx.usesn && pushfirst!(params, _NPARAM)
+    vals = Expr(:tuple, [_valueof(s) for s in ctx.names]...,
+                fill(nothing, length(ctx.forced))...)
+    forced = Expr(:tuple, fill(false, length(ctx.names))...,
+                  fill(true, length(ctx.forced))...)
+    mk = Expr(:call, _ref(:_MSpec), QuoteNode(kind), Expr(:tuple, QuoteNode.(names)...),
+        forced, vals, Expr(:->, Expr(:tuple, params...), body), ctx.usesn,
+        kind === :call1 ? e.args[1] : nothing, _callsexpr(ctx.calls))
+    isempty(ctx.holes) && return mk
+    Expr(:let, Expr(:block, [Expr(:(=), Symbol("#v", i), h)
+                             for (i, h) in enumerate(ctx.holes)]...), mk)
+end
+
+_later(f, args...) = Expr(:call, _ref(:_Later), f, Expr(:tuple, args...))
+
+# Code that builds one pick.
+function _pickexpr(verb::Symbol, e)
+    if e isa Symbol
+        e in _RESERVED && return e
+        return Expr(:call, _ref(:_NameRef), QuoteNode(e), _valueof(e))
+    end
+    e isa Expr || return e
+    e.head === :$ && return e.args[1]
+    e.head === :vect &&
+        return _later(GlobalRef(Base, :vect), (_pickexpr(verb, x) for x in e.args)...)
+    e.head === :call || return e
+    f, a = e.args[1], e.args[2:end]
+    f === :(:) && _argerror(_macroname(verb), "a range of columns is not supported",
+        Text(string(e)), "Name the columns, or use a picker such as " *
+        "startswith(\"a\") or of_type(Int).")
+    f === :- && length(a) == 1 && return _later(_ref(:except), _pickexpr(verb, a[1]))
+    f === :except && return _later(_ref(:except), (_pickexpr(verb, x) for x in a)...)
+    if f === :desc && length(a) == 1
+        (_atom(a[1]) || a[1] isa String || Meta.isexpr(a[1], :$)) || _argerror(
+            _macroname(verb), "desc takes a column name", Text(string(e)),
+            "Compute the key with mutate first, then sort by its name.")
+        return _later(_ref(:desc), _pickexpr(verb, a[1]))
+    end
+    e
 end

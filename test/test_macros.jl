@@ -4,6 +4,9 @@ isdefined(@__MODULE__, :same_table) || include("checks.jl")
 rw(e; bound = Symbol[]) = (c = TableOps._Ctx(); (TableOps._rw(e, Set{Symbol}(bound), c), c))
 body(e; kw...) = first(rw(e; kw...))
 bc(f, args...) = Expr(:., GlobalRef(TableOps, f), Expr(:tuple, args...))
+# The checked call of an identity test, as written.
+idc(op, a, b, ta, tb, fix, ra = a, rb = b) = Expr(:call, GlobalRef(TableOps, :_trapcall),
+    QuoteNode(:macro), GlobalRef(Base, op), "$ta $op $tb", fix, ra, rb)
 
 @testset "rewriter: operators" begin
     @test body(:(x + 1)) == :(x .+ 1)
@@ -24,8 +27,8 @@ bc(f, args...) = Expr(:., GlobalRef(TableOps, f), Expr(:tuple, args...))
     @test body(:(a ⊻ b)) == Expr(:call, :.⊻, :a, :b)
     @test body(:(a ≈ b)) == :(a .≈ b)
     @test body(:(a ≉ b + 1)) == :(a .≉ b .+ 1)
-    @test body(:(a === b)) == :(a === b)
-    @test body(:(a !== b)) == :(a !== b)
+    @test body(:(a === b)) == idc(:(===), :a, :b, "a", "b", "a .=== b")
+    @test body(:(a !== b)) == idc(:(!==), :a, :b, "a", "b", "a .!== b")
     # these keep their own meaning
     @test body(:(a \ b)) == :(a \ b)
     @test body(:(a // b)) == :(a // b)
@@ -48,7 +51,9 @@ end
     @test body(:(a < b < c)) == :((a .< b) .& (b .< c))
     @test body(:(a <= b < c <= d)) == :(((a .<= b) .& (b .< c)) .& (c .<= d))
     @test body(:(a == b != c)) == :((a .== b) .& (b .!= c))
-    @test body(:(a === b === c)) == Expr(:call, :.&, :(a === b), :(b === c))
+    @test body(:(a === b === c)) == Expr(:call, :.&,
+        idc(:(===), :a, :b, "a", "b", "a .=== b"),
+        idc(:(===), :b, :c, "b", "c", "b .=== c"))
     # a middle term that is not a name is computed once
     b = body(:(0 < f(x) < 3))
     @test b == Expr(:let, Expr(:block, Expr(:(=), Symbol("#c2"), :(f(x)))),
@@ -190,8 +195,12 @@ end
         tc(ne, "nothing !== x", ".!isnothing.(x)", :nothing, :x)
     @test body(:(x + 1 === missing)) ==
         tc(eq, "x + 1 === missing", "ismissing.(x + 1)", :(x .+ 1), :missing)
-    @test body(:(x === y)) == :(x === y)
-    @test body(:(missing === nothing)) == :(missing === nothing)
+    @test body(:(x === y)) == tc(eq, "x === y", "x .=== y", :x, :y)
+    @test body(:(x !== y + 1)) == tc(ne, "x !== y + 1", "x .!== y + 1", :x, :(y .+ 1))
+    @test body(:((x == 1) === y)) == tc(eq, "(x == 1) === y", "(x == 1) .=== y",
+        :(x .== 1), :y)
+    @test body(:(missing === nothing)) ==
+        tc(eq, "missing === nothing", "missing .=== nothing", :missing, :nothing)
     @test body(:(x == missing)) == :(x .== missing)
     # names, calls, and the verb the error names
     b, c = rw(:(ismissing(x) + y))
@@ -527,7 +536,8 @@ end
         Expr(:., GlobalRef(Base, :in), Expr(:tuple, :x, ref(:s))), :(s ⊆ t))
     @test body(:(x ∉ s == t)) == Expr(:call, :.&,
         Expr(:., GlobalRef(Base, :∉), Expr(:tuple, :x, ref(:s))), :(s .== t))
-    @test body(:(0 < x === y)) == Expr(:call, :.&, :(0 .< x), :(x === y))
+    @test body(:(0 < x === y)) == Expr(:call, :.&, :(0 .< x),
+        idc(:(===), :x, :y, "x", "y", "x .=== y"))
     @test body(:(0 < x === missing)) == Expr(:call, :.&, :(0 .< x),
         tc(GlobalRef(Base, :(===)), "x === missing", "ismissing.(x)", :x, :missing))
     @test body(:(0 < x !== nothing)) == Expr(:call, :.&, :(0 .< x),
@@ -545,8 +555,12 @@ end
     @test rwval("a .< b < c"; a = [1, 5, 2], b = [2, 3, 4], c = [3, 4, 3]) ==
         [true, false, false]
     v = [1, -1, 2]
-    @test rwval("0 < x === y"; x = v, y = v) == [true, false, true]
-    @test rwval("0 < x === y"; x = v, y = copy(v)) == [false, false, false]
+    @test rwval("0 < x .=== y"; x = v, y = v) == [true, false, true]
+    @test rwval("0 < x .=== y"; x = v, y = copy(v)) == [true, false, true]
+    @test rwval("0 < x === y"; x = 1, y = 1) === true
+    @test msg(() -> rwval("0 < x === y"; x = v, y = v)) ==
+        "macro: a test on a whole column gives one value, not one per row. " *
+        "Got x === y. Write x .=== y to test each value."
     @test rwval("x ∈ s ⊆ t"; x = [1, 2, 3], s = [1, 2], t = [1, 2, 3, 4]) ==
         [true, true, false]
     @test rwval("x ∈ s ⊆ t"; x = [1, 2, 3], s = [1, 2], t = [1, 3]) ==
@@ -570,7 +584,8 @@ end
         tc(GlobalRef(Base, :≢), "x ≢ missing", ".!ismissing.(x)", :x, :missing)
     @test body(:(x ≢ nothing)) ==
         tc(GlobalRef(Base, :≢), "x ≢ nothing", ".!isnothing.(x)", :x, :nothing)
-    @test body(:(a ≡ b)) == :(a ≡ b)
+    @test body(:(a ≡ b)) == idc(:≡, :a, :b, "a", "b", "a .=== b")
+    @test body(:(a ≢ b)) == idc(:≢, :a, :b, "a", "b", "a .!== b")
     tcall = TableOps._trapcall
     @test tcall(:where, ≡, "t", "f", 1, missing) === false
     @test msg(() -> tcall(:where, ≢, "x ≢ missing", ".!ismissing.(x)", [1], missing)) ==
@@ -957,4 +972,697 @@ end
     end
     # a name that holds a container with x in it is not followed
     @test rw(ps("begin t = [x]; t[1] .= 0 end")) isa Tuple
+end
+
+t = Table(; x = [1, 2, 3], y = [10.0, 20.0, 30.0], g = ["a", "b", "a"])
+
+# The spec of an expression for t, built in this scope.
+macro specof(t, verb, e)
+    v = verb.value
+    esc(:(TableOps._deref($(TableOps._specexpr(v, e)), $t, $verb, Symbol[])))
+end
+
+# The same, with the columns earlier specs made.
+macro specnew(t, verb, new, e)
+    v = verb.value
+    esc(:(TableOps._deref($(TableOps._specexpr(v, e)), $t, $verb, $new)))
+end
+
+# The recipe alone, so one recipe can meet two tables.
+macro recipe(verb, e)
+    esc(TableOps._specexpr(verb.value, e))
+end
+
+# A pick recipe, run in this scope and decided for t.
+macro pick(t, verb, e)
+    esc(:(TableOps._deref($(TableOps._pickexpr(verb.value, e)), $t, $verb, Symbol[])))
+end
+
+@testset "spec: shapes" begin
+    @test @specof(t, :summarize, sum(y)) == (:y => sum)
+    @test @specof(t, :mutate, cumsum(x)) == (:x => cumsum)
+    @test @specof(t, :mutate, Base.cumsum(x)) == (:x => Base.cumsum)
+    @test @specof(t, :mutate, :x) === :x
+    @test @specof(t, :mutate, x) === :x
+    @test @specof(t, :where, x) === :x
+    # a where condition on columns is marked, other verbs not
+    G = TableOps._GroupCond
+    @test @specof(t, :where, sum(y)) == (:y => G(sum))
+    @test @specof(t, :mutate, sum(y)) == (:y => sum)
+    s = @specof(t, :where, y > 1)
+    @test s.first == [:y] && s.second isa G{<:TableOps._MacroFn}
+    @test TableOps._calls(s.second) == TableOps._calls(s.second.f)
+    # a head that is not a Function is a general expression (M5)
+    five = 5
+    s = @specof(t, :where, five(y))
+    @test s.first == [:y] && s.second isa G{<:TableOps._MacroFn}
+    @test_throws MethodError s.second([1, 2])
+    @test @specof(t, :where, y => each(>(1))).second isa TableOps.Each
+    s = @specof(t, :where, x < y)
+    @test s.first == [:x, :y] && s.second isa G && s.second([1, 5], [3, 4]) == [true, false]
+    @test @specof(t, :where, n() > 1) isa TableOps._RowsFn
+    # a literal passes through, so where reports it (D13)
+    @test @specof(t, :where, true) === true
+    @test @specof(t, :mutate, sum(:y)) == (:y => sum)
+    @test @specof(t, :mutate, n()) isa TableOps._RowsFn{typeof(identity)}
+    s = @specof(t, :mutate, x + 1)
+    @test s.first == [:x] && s.second isa TableOps._MacroFn{false}
+    @test s.second([1, 2]) == [2, 3]
+    s = @specof(t, :mutate, x + y)
+    @test s.first == [:x, :y] && s.second([1, 2], [10, 20]) == [11, 22]
+    s = @specof(t, :mutate, sum(x) + sum(y))
+    @test s.first == [:x, :y] && s.second([1, 2], [10, 20]) == 33
+    # f(x, y) is not a bare function of one column
+    s = @specof(t, :mutate, atan(x, y))
+    @test s.first == [:x, :y] && s.second isa TableOps._MacroFn
+    # each column once, in the order of first use
+    s = @specof(t, :mutate, y + x + y)
+    @test s.first == [:y, :x]
+end
+
+@testset "spec: variables" begin
+    k = 5
+    s = @specof(t, :mutate, x + k)
+    @test s.first == [:x] && s.second([1, 2]) == [6, 7]
+    s = @specof(t, :mutate, k + x * k)
+    @test s.second([1, 2]) == [10, 15]
+    @test @specof(t, :mutate, k * 2) === 10
+    @test @specof(t, :mutate, k) === 5
+    @test @specof(t, :mutate, sum(k)) === 5
+    @test @specof(t, :mutate, [1, 2, 3]) == [1, 2, 3]
+    @test @specof(t, :mutate, "EU") == "EU"
+    r = @specof(t, :where, k > 3)
+    @test r isa Returns && r(nothing) === true
+    # a column wins over a variable of the same name
+    x = 100
+    @test @specof(t, :mutate, x) === :x
+    @test @specof(t, :mutate, x + 1).second([1]) == [2]
+    # $ forces the variable
+    @test @specof(t, :mutate, $x) === 100
+    s = @specof(t, :mutate, x + $x)
+    @test s.second([1, 2]) == [101, 102]
+    s = @specof(t, :mutate, :x + $x + x)
+    @test s.first == [:x, :x] && s.second([1, 2], [1, 2]) == [102, 104]
+    # a name that is neither
+    @test msg(() -> @specof(t, :mutate, zz + 1)) ==
+        "mutate: a name is neither a column nor a variable. Got :zz. " *
+        "Available columns: :x, :y, :g. To use a variable, define it before this call."
+    @test msg(() -> @specof(Table(; revenue = [1]), :mutate, revenu + 1)) ==
+        "mutate: a name is neither a column nor a variable. Got :revenu. " *
+        "Did you mean :revenue? To use a variable, define it before this call."
+    @test msg(() -> @specof(t, :mutate, :zz + 1)) ==
+        "mutate: column not found. Got :zz. Available columns: :x, :y, :g."
+    @test msg(() -> @specof(t, :mutate, sum(:zz))) ==
+        "mutate: column not found. Got :zz. Available columns: :x, :y, :g."
+end
+
+@testset "spec: n()" begin
+    s = @specof(t, :mutate, n() * 2)
+    @test s isa TableOps._RowsFn && s(3) == 6
+    s = @specof(t, :mutate, sum(x) / n())
+    @test s.first == [:x] && s.second isa TableOps._MacroFn{true}
+    @test s.second([1, 2, 3]) == 2.0
+    k = 4
+    s = @specof(t, :mutate, k / n())
+    @test s isa TableOps._RowsFn && s(2) == 2.0
+end
+
+@testset "spec: function form pieces" begin
+    @test @specof(t, :mutate, x -> x) isa Function
+    @test @specof(t, :mutate, tt -> nrow(tt)) isa Function
+    @test @specof(t, :mutate, x => sum) == (:x => sum)
+    @test @specof(t, :mutate, [x, y] => ((a, b) -> a .+ b)).first == [:x, :y]
+    @test @specof(t, :mutate, :x => each(sqrt)).first == :x
+    k = [:y]
+    @test @specof(t, :mutate, k => sum) == ([:y] => sum)
+    @test @specof(t, :mutate, [x, :y] => sum) == ([:x, :y] => sum)
+end
+
+@testset "spec: calls and _needed" begin
+    mycount(v) = length(v)
+    s = @specof(t, :mutate, mycount(x) + sum(y))
+    @test s.second.calls == (mycount, sum)
+    @test TableOps._calls(s.second) == (mycount, sum)
+    @test TableOps._calls(sum) == ()
+    # a repeat counts once; unknown or bound roots are dropped
+    @test @specof(t, :mutate, sum(x) + sum(y)).second.calls == (sum,)
+    @test @specof(t, :mutate, zz.fn(x) + sum(x)).second.calls == (sum,)
+    @test @specof(t, :mutate, map(o -> o.fn(1), x)).second.calls == (map,)
+    sp = TableOps._specs(:mutate, (), (; z = @specof(t, :mutate, x + y)))[1]
+    @test sp.calls == () && TableOps._needed(sp, t) == [:x, :y]
+    sp = TableOps._specs(:summarize, (), (; z = @specof(t, :summarize, sum(y))))[1]
+    @test sp.f === sum && sp.inputs == [:y] && TableOps._needed(sp, t) == [:y]
+    sp = TableOps._specs(:summarize, (), (; z = @specof(t, :summarize, n())))[1]
+    @test TableOps._needed(sp, t) == Symbol[] && isempty(sp.inputs)
+    sp = TableOps._specs(:summarize, (), (; z = @specof(t, :summarize, sum(y) / n())))[1]
+    @test TableOps._needed(sp, t) == [:y]
+end
+
+@testset "spec: inferred" begin
+    k = 2
+    s = @specof(t, :mutate, x * k + y)
+    @test @inferred(s.second([1, 2], [1.0, 2.0])) == [3.0, 6.0]
+    s = @specof(t, :mutate, sum(x) / n())
+    @test @inferred(s.second([1, 2, 3])) == 2.0
+    @test @inferred(TableOps._fill((TableOps._Col(), 5, TableOps._Col()), (1, 2))) ==
+        (1, 5, 2)
+end
+
+@testset "spec: grouped table and new columns" begin
+    gt = group_by(t, :g)
+    @test @specof(gt, :summarize, sum(y)) == (:y => sum)
+    @test TableOps._deref(TableOps._NameRef(:a, 1), t, :mutate, [:a]) === :a
+    @test TableOps._deref(TableOps._NameRef(:a, 1), t, :mutate, Symbol[]) === 1
+    @test TableOps._deref(7, t, :mutate, Symbol[]) === 7
+end
+
+@testset "spec: a function in a pick position" begin
+    nref(n, v) = TableOps._NameRef(n, v)
+    deref(r, t = t) = TableOps._deref(r, t, :select, Symbol[])
+    @test msg(() -> deref(nref(:count, count))) ==
+        "select: a name is not a column. Got :count. Available columns: :x, :y, :g. " *
+        "To use the function as a predicate, write \$count."
+    @test msg(() -> deref(nref(:revenu, sum), Table(; revenue = [1]))) ==
+        "select: a name is not a column. Got :revenu. Did you mean :revenue? " *
+        "To use the function as a predicate, write \$revenu."
+    # a column wins, and any other value is used as it is
+    @test deref(nref(:x, sum)) === :x
+    @test TableOps._deref(nref(:count, count), t, :select, [:count]) === :count
+    @test deref(nref(:k, 5)) === 5
+    @test deref(nref(:k, [:x, :y])) == [:x, :y]
+    @test deref(nref(:k, :x)) === :x
+    @test msg(() -> deref(nref(:zz, TableOps._UNDEF))) ==
+        "select: a name is neither a column nor a variable. Got :zz. " *
+        "Available columns: :x, :y, :g. To use a variable, define it before this call."
+end
+
+@testset "spec: whole-column predicates" begin
+    wc(got, fix, verb = "mutate") = "$verb: a test on a whole column gives one value, " *
+        "not one per row. Got $got. Write $fix to test each value."
+    # The spec's function on the columns, as a verb runs it.
+    function runspec(sp, t)
+        cols = sp.first isa Symbol ? [sp.first] : sp.first
+        sp.second(AbstractVector[TableOps._column(t, c, :mutate) for c in cols]...)
+    end
+    m = Table(; x = [1, missing, 3])
+    @test msg(() -> runspec(@specof(m, :mutate, ismissing(x)), m)) ==
+        wc("ismissing(x)", "ismissing.(x)")
+    @test msg(() -> runspec(@specof(m, :mutate, isnothing(x)), m)) ==
+        wc("isnothing(x)", "isnothing.(x)")
+    @test msg(() -> runspec(@specof(m, :mutate, x === missing), m)) ==
+        wc("x === missing", "ismissing.(x)")
+    @test msg(() -> runspec(@specof(m, :mutate, missing === x), m)) ==
+        wc("missing === x", "ismissing.(x)")
+    @test msg(() -> runspec(@specof(m, :mutate, x === nothing), m)) ==
+        wc("x === nothing", "isnothing.(x)")
+    @test msg(() -> runspec(@specof(m, :mutate, x !== missing), m)) ==
+        wc("x !== missing", ".!ismissing.(x)")
+    @test msg(() -> runspec(@specof(m, :mutate, nothing !== x), m)) ==
+        wc("nothing !== x", ".!isnothing.(x)")
+    @test msg(() -> runspec(@specof(m, :where, x !== missing), m)) ==
+        wc("x !== missing", ".!ismissing.(x)", "where")
+    @test msg(() -> runspec(@specof(m, :where, isequal(x, 1)), m)) ==
+        wc("isequal(x, 1)", "isequal.(x, 1)", "where")
+    @test @specof(m, :where, isequal.(x, 1)).first == [:x]
+    @test msg(() -> runspec(@specof(m, :mutate, ismissing(:x)), m)) ==
+        wc("ismissing(:x)", "ismissing.(:x)")
+    @test msg(() -> runspec(@specof(m, :mutate, ismissing(x) ? 0 : x), m)) ==
+        wc("ismissing(x)", "ismissing.(x)")
+    @test msg(() -> runspec(@specof(m, :summarize, sum(!ismissing(x))), m)) ==
+        wc("ismissing(x)", "ismissing.(x)", "summarize")
+    # not only a bare name: any argument that is a vector
+    @test msg(() -> runspec(@specof(m, :mutate, ismissing(x + 1)), m)) ==
+        wc("ismissing(x + 1)", "ismissing.(x + 1)")
+    @test msg(() -> runspec(@specof(m, :mutate, x + 1 === missing), m)) ==
+        wc("x + 1 === missing", "ismissing.(x + 1)")
+    # a scalar is fine, whatever it is made from
+    @test runspec(@specof(m, :mutate, ismissing(sum(x))), m) === true
+    @test runspec(@specof(m, :mutate, sum(x) === missing), m) === true
+    @test runspec(@specof(m, :mutate, ismissing(length(x))), m) === false
+    k = missing
+    @test @specof(m, :mutate, ismissing(k)) === true
+    @test @specof(m, :mutate, isequal(k, 1)) === false
+    @test @specof(m, :mutate, k === missing) === true
+    @test @specof(m, :mutate, ismissing($k)) === true
+    # a vector variable is the same trap
+    vv = [1, 2]
+    @test msg(() -> @specof(m, :mutate, ismissing($vv))) ==
+        wc("ismissing(\$vv)", "ismissing.(\$vv)")
+    @test msg(() -> @specof(m, :mutate, ismissing(vv))) ==
+        wc("ismissing(vv)", "ismissing.(vv)")
+    # not columns: a bound name, a dotted call
+    @test @specof(m, :mutate, map(w -> ismissing(w), x)).first == [:x]
+    @test @specof(m, :mutate, ismissing.(x)).first == [:x]
+    @test @specof(m, :mutate, .!ismissing.(x)).first == [:x]
+    @test @specof(m, :mutate, x == missing).first == [:x]
+    # the call of the function is not a bare spec of one column
+    s = @specof(m, :mutate, ismissing(x))
+    @test s.first == [:x] && s.second isa TableOps._MacroFn
+    @test TableOps._calls(s.second) == (ismissing,)
+    s = @specof(m, :where, ismissing(x))
+    @test s.first == [:x] && s.second isa TableOps._GroupCond{<:TableOps._MacroFn}
+    @test TableOps._calls(@specof(m, :mutate, Base.isapprox(x, 1) + 1).second) ==
+        (Base.isapprox,)
+    # an unknown name is reported first
+    @test msg(() -> @specof(m, :mutate, ismissing(zz))) ==
+        "mutate: a name is neither a column nor a variable. Got :zz. " *
+        "Available columns: :x. To use a variable, define it before this call."
+    # the other Base functions that test one value (D20)
+    mm = Table(; x = [1.0, missing, 3.0], y = [1.0, 2.5, 3.0])
+    @test msg(() -> runspec(@specof(mm, :mutate, isapprox(x, y)), mm)) ==
+        wc("isapprox(x, y)", "isapprox.(x, y)")
+    @test msg(() -> runspec(@specof(mm, :mutate, Base.isapprox(x, y)), mm)) ==
+        wc("Base.isapprox(x, y)", "Base.isapprox.(x, y)")
+    @test msg(() -> runspec(@specof(mm, :mutate, isapprox(x - y, 0; atol = 1)), mm)) ==
+        wc("isapprox(x - y, 0; atol = 1)", "isapprox.(x - y, 0; atol = 1)")
+    @test msg(() -> runspec(@specof(mm, :where, isless(x, 2)), mm)) ==
+        wc("isless(x, 2)", "isless.(x, 2)", "where")
+    @test msg(() -> runspec(@specof(mm, :summarize, sum(iszero(y))), mm)) ==
+        wc("iszero(y)", "iszero.(y)", "summarize")
+    @test msg(() -> runspec(@specof(mm, :mutate, x isa Real), mm)) ==
+        wc("x isa Real", "isa.(x, Real)")
+    @test msg(() -> runspec(@specof(mm, :mutate, isfile(:x)), mm)) ==
+        wc("isfile(:x)", "isfile.(:x)")
+    kk = 2.0
+    @test @specof(mm, :mutate, isapprox(kk, 1.0)) === false
+    @test @specof(mm, :mutate, kk isa Real) === true
+    @test @specof(mm, :mutate, isapprox(kk, 2.0; atol = 0.1)) === true
+    @test runspec(@specof(mm, :mutate, isapprox(sum(y), 6.5)), mm) === true
+    @test @specof(mm, :mutate, x ≈ 1.0).first == [:x]
+    @test @specof(mm, :mutate, isapprox.(x, 1.0)).first == [:x]
+    # a question about the whole column is a spec of that column
+    @test @specof(mm, :mutate, isempty(x)) == (:x => isempty)
+    @test @specof(mm, :mutate, issorted(y)) == (:y => issorted)
+    # a call is checked once, and is type-stable for scalars
+    @test @inferred(TableOps._trapcall(:mutate, ismissing, "t", "f", 1)) === false
+    @test @inferred(TableOps._trapcall(:mutate, isapprox, "t", "f", 1.0, 1.1;
+                                       atol = 0.2)) === true
+    @test msg(() -> TableOps._trapcall(:where, ismissing, "ismissing(x)",
+        "ismissing.(x)", [1])) == wc("ismissing(x)", "ismissing.(x)", "where")
+end
+
+@testset "spec: n() only, calls and zero groups" begin
+    mycount(n) = n + 1
+    s = @specof(t, :mutate, mycount(n()) * 2)
+    @test s isa TableOps._RowsFn && s(2) == 6
+    @test TableOps._calls(s) == (mycount,)
+    sp = TableOps._specs(:mutate, (), (; z = s))[1]
+    @test sp.calls == (mycount,) && isempty(sp.inputs)
+    @test TableOps._calls(@specof(t, :mutate, n() * 2)) == ()
+    @test TableOps._calls(@specof(t, :mutate, n())) == ()
+    w = @specof(t, :where, mycount(n()) > 2)
+    @test TableOps._calls(w) == (mycount,)
+    # a grouped table with no rows has no groups
+    e = group_by(Table(; x = Int[], g = String[]), :g)
+    k1 = @specof(e, :summarize, n())
+    k2 = @specof(e, :summarize, n() * 10)
+    # zero groups: n() is Int[], a function of n() Missing[]
+    @test summarize(e; k = k1).k == Int[]
+    @test summarize(e; k = k2).k isa Vector{Missing} && isempty(summarize(e; k = k2).k)
+end
+
+@testset "spec: new columns of earlier mutate specs" begin
+    mk(sp) = TableOps._specs(:mutate, (), (; z = sp))[1]
+    w = 100
+    s = @specnew(t, :mutate, [:w], w + x)
+    @test s.first == [:w, :x] && s.second([1, 2], [3, 4]) == [4, 6]
+    @test mk(s).inputs == [:w, :x]
+    # without it the variable is used
+    s = @specnew(t, :mutate, Symbol[], w + x)
+    @test s.first == [:x] && s.second([1, 2]) == [101, 102]
+    s = @specnew(t, :mutate, [:w2], w2 + x)
+    @test s.first == [:w2, :x] && mk(s).inputs == [:w2, :x]
+    @test msg(() -> @specnew(t, :mutate, Symbol[], w2 + x)) ==
+        "mutate: a name is neither a column nor a variable. Got :w2. " *
+        "Available columns: :x, :y, :g. To use a variable, define it before this call."
+    @test @specnew(t, :mutate, [:w2], w2) === :w2
+end
+
+@testset "spec: a head that is not a function, and heads that are not call1" begin
+    # Vector(x) is a copy, as in Julia (M5)
+    s = @specof(t, :mutate, Vector(x))
+    @test s.first == [:x] && s.second isa TableOps._MacroFn
+    r = s.second([1, 2])
+    @test r == [1, 2] && r isa Vector{Int}
+    s = @specof(t, :mutate, Float64(x))
+    @test s.second isa TableOps._MacroFn
+    @test_throws MethodError s.second([1, 2])
+    # a Function head keeps the bare-function spec
+    @test @specof(t, :mutate, Base.sum(x)) == (:x => Base.sum)
+    # these are general: a call of one column, but not f => x
+    f = sum
+    for k in (@specof(t, :mutate, -x), @specof(t, :mutate, !x), @specof(t, :mutate, +x),
+              @specof(t, :mutate, in(x)), @specof(t, :mutate, $f(x)),
+              @specof(t, :mutate, Base.:+(x)))
+        @test k.first == [:x] && k.second isa TableOps._MacroFn
+    end
+    for e in (:(-x), :(!x), :(+x), :(in(x)), :($f(x)), :(Base.:+(x)))
+        @test TableOps._kind(e) === :general
+    end
+    @test @specof(t, :mutate, -x).second([1, -2]) == [-1, 2]
+    @test @specof(t, :mutate, +x).second([1, -2]) == [1, -2]
+    @test @specof(t, :mutate, $f(x)).second([1, 2]) == 3
+    @test @specof(t, :mutate, Base.:+(x)).second([1, 2]) == [1, 2]
+end
+
+@testset "spec: !flag in where stays a per-row condition" begin
+    tf = Table(; flag = [true, false, true], v = [1, 2, 3])
+    s = @specof(tf, :where, !flag)
+    G = TableOps._GroupCond
+    @test s.first == [:flag] && s.second isa G{<:TableOps._MacroFn}
+    @test where(tf, s).v == [2]
+    gtf = group_by(Table(; flag = [true, false, true], v = [1, 2, 3], g = [1, 1, 2]), :g)
+    @test where(gtf, @specof(gtf, :where, !flag)).v == [2]
+    @test where(tf, @specof(tf, :where, !flag && v > 1)).v == [2]
+end
+
+@testset "spec: no columns, odd names, grouped, two tables" begin
+    @test msg(() -> @specof(Table(), :mutate, q + 1)) ==
+        "mutate: a name is neither a column nor a variable. Got :q. " *
+        "The table has no columns. To use a variable, define it before this call."
+    tn = Table(; var"my col" = [1, 2], ü = [3, 4])
+    s = @specof(tn, :mutate, var"my col" + ü)
+    @test s.first == [Symbol("my col"), :ü] && s.second([1, 2], [3, 4]) == [4, 6]
+    @test @specof(tn, :mutate, var"my col") === Symbol("my col")
+    @test @specof(tn, :mutate, :ü) === :ü
+    gt = group_by(t, :g)
+    @test @specof(gt, :mutate, g) === :g
+    s = @specof(gt, :summarize, g == "a")
+    @test s.first == [:g] && s.second(["a", "b"]) == [true, false]
+    @test @specof(gt, :mutate, x + 1).first == [:x]
+    # one recipe, decided afresh for each table
+    k2 = 50
+    rec = @recipe(:mutate, k2 + y)
+    s = TableOps._deref(rec, Table(; y = [1]), :mutate, Symbol[])
+    @test s.first == [:y] && s.second([1]) == [51]
+    s = TableOps._deref(rec, Table(; y = [1], k2 = [2]), :mutate, Symbol[])
+    @test s.first == [:k2, :y] && s.second([2], [1]) == [3]
+end
+
+@testset "pick recipes" begin
+    @test @pick(t, :select, -x) == except(:x)
+    @test @pick(t, :select, except(x, y)) == except(:x, :y)
+    @test repr(@pick(t, :select, -[x, y])) == repr(except([:x, :y]))
+    @test @pick(t, :arrange, desc(x)) == desc(:x)
+    @test @pick(t, :arrange, desc(:x)) == desc(:x)
+    @test @pick(t, :arrange, desc("x")) == desc("x")
+    @test @pick(t, :select, x) === :x
+    @test @pick(t, :select, [x, :y, "g"]) == [:x, :y, "g"]
+    v = [:x, :y]
+    @test @pick(t, :select, $v) === v
+    @test @pick(t, :select, $(:y)) === :y
+    p = @pick(t, :select, startswith("a"))
+    @test p isa Function && p("abc") && !p("xbc")
+    p = @pick(t, :select, of_type(Real))
+    @test p == of_type(Real)
+    @test @pick(t, :select, everything()) == everything()
+    @test msg(() -> TableOps._pickexpr(:select, :(x:y))) ==
+        "@select: a range of columns is not supported. Got x:y. " *
+        "Name the columns, or use a picker such as startswith(\"a\") or of_type(Int)."
+    @test msg(() -> TableOps._pickexpr(:arrange, :(desc(x + 1)))) ==
+        "@arrange: desc takes a column name. Got desc(x + 1). " *
+        "Compute the key with mutate first, then sort by its name."
+    # a function in a pick position is a missing column
+    count = sum
+    @test msg(() -> @pick(t, :select, count)) ==
+        "select: a name is not a column. Got :count. Available columns: :x, :y, :g. " *
+        "To use the function as a predicate, write \$count."
+end
+
+@testset "spec: an assignment stays inside the expression" begin
+    xs = [1.0, 3.0]
+    function blk()
+        s = 0
+        sp = @specof(t, :mutate, begin s = sum(x); x ./ s end)
+        r = @inferred(sp.second(xs))
+        (s, r)
+    end
+    @test blk() == (0, [0.25, 0.75])
+    function top()
+        s = 0
+        sp = @specof(t, :mutate, (s = sum(x)) + 1)
+        r = @inferred(sp.second(xs))
+        (s, r)
+    end
+    @test top() == (0, 5.0)
+    function lt()
+        s = 0
+        sp = @specof(t, :mutate, let; s = sum(x); s end)
+        r = @inferred(sp.second(xs))
+        (s, r)
+    end
+    @test lt() == (0, 4.0)
+    function tup()
+        a, b = 0, 0
+        sp = @specof(t, :mutate, begin (a, b) = (sum(x), 2); a + b end)
+        r = @inferred(sp.second(xs))
+        (a, b, r)
+    end
+    @test tup() == (0, 0, 6.0)
+    function grp()
+        gt = group_by(Table(; x = [1.0, 2.0, 3.0, 4.0], g = [1, 1, 2, 2]), :g)
+        s = 0
+        sp = @specof(gt, :mutate, begin s = sum(x); x ./ s end)
+        r = mutate(gt; z = sp).z
+        (s, r)
+    end
+    @test grp() == (0, [1 / 3, 2 / 3, 3 / 7, 4 / 7])
+    # a nested scope is its own; an outer local is shared
+    function nested()
+        s = 0
+        sp = @specof(t, :mutate, map(v -> (s = v; s + 1), x))
+        r = sp.second(xs)
+        (s, r)
+    end
+    @test nested() == (0, [2.0, 4.0])
+    function shared()
+        s = 0
+        sp = @specof(t, :mutate, begin s = 0.0; map(v -> (s += v; s), x) end)
+        r = sp.second(xs)
+        (s, r)
+    end
+    @test shared() == (0, [1.0, 4.0])
+    function gen()
+        s = 0
+        sp = @specof(t, :mutate, [(s = v; s + 1) for v in x])
+        r = sp.second(xs)
+        (s, r)
+    end
+    @test gen() == (0, [2.0, 4.0])
+    function dob()
+        s = 0
+        sp = @specof(t, :mutate, map(x) do v; s = v; s + 1 end)
+        r = sp.second(xs)
+        (s, r)
+    end
+    @test dob() == (0, [2.0, 4.0])
+    # an iterator or filter is in the enclosing scope
+    function gen_iter()
+        s = 0
+        sp = @specof(t, :mutate, [v + 1 for v in (s = x; s)])
+        r = @inferred(sp.second(xs))
+        (s, r)
+    end
+    @test gen_iter() == (0, [2.0, 4.0])
+    function gen_filter()
+        s = 0
+        sp = @specof(t, :mutate, [v > 2 for v in x if (s = v) > 0])
+        r = @inferred(sp.second(xs))
+        (s, r)
+    end
+    @test gen_filter() == (0, [false, true])
+    function gen_second()
+        s = 0
+        sp = @specof(t, :mutate, [u for v in x for u in (s = v; (s,))])
+        r = @inferred(sp.second(xs))
+        (s, r)
+    end
+    @test gen_second() == (0, [1.0, 3.0])
+    # a nested lambda that reads and writes a free name
+    function readwrite()
+        s = 10.0
+        sp = @specof(t, :mutate, map(v -> (s = s + v), x))
+        r = sp.second(xs)
+        (s, r)
+    end
+    @test readwrite() == (10.0, [11.0, 14.0])
+    # a name read anywhere is shared, in any order
+    function order_late()
+        s = 10.0
+        sp = @specof(t, :mutate, begin f = v -> (s = v); f(1.0); x .+ s end)
+        r = sp.second(xs)
+        (s, r)
+    end
+    @test order_late() == (10.0, [2.0, 4.0])
+    function order_early()
+        s = 10.0
+        sp = @specof(t, :mutate, begin g = w -> s; f = v -> (s = v); f(1.0); x .+ g(0) end)
+        r = sp.second(xs)
+        (s, r)
+    end
+    @test order_early() == (10.0, [2.0, 4.0])
+    function order_gen()
+        s = 10.0
+        sp = @specof(t, :mutate, begin [(s = v) for v in x]; x .+ s end)
+        r = sp.second(xs)
+        (s, r)
+    end
+    @test order_gen() == (10.0, [4.0, 6.0])
+    # a name read before it is assigned is a parameter
+    @test @specof(t, :mutate, (x = x .+ 1; x)).second([1, 2]) == [2, 3]
+    c = rw(:(begin s = sum(x); x ./ s end))[2]
+    @test c.assigned == [:s] && c.names == [:x]
+    @test rw(:(map(v -> (s = v; s), x)))[2].assigned == Symbol[]
+    @test rw(:(let a = x; a + 1 end))[2].assigned == Symbol[]
+end
+
+@testset "spec: identity comparisons of columns are refused" begin
+    tf = Table(; flag = Union{Missing,Bool}[true, false, missing, true, true],
+               v = [1, 2, 3, 4, 5], w = [1, 0, 3, 0, 5], g = [1, 1, 1, 2, 2])
+    gf = group_by(tf, :g)
+    wc(verb, got, fix) = "$verb: a test on a whole column gives one value, " *
+        "not one per row. Got $got. Write $fix to test each value."
+    @test msg(() -> where(gf, @specof(gf, :where, flag === true))) ==
+        wc("where", "flag === true", "flag .=== true")
+    @test msg(() -> where(tf, @specof(tf, :where, flag === true))) ==
+        wc("where", "flag === true", "flag .=== true")
+    @test msg(() -> mutate(tf; z = @specof(tf, :mutate, flag === true))) ==
+        wc("mutate", "flag === true", "flag .=== true")
+    @test msg(() -> mutate(tf; z = @specof(tf, :mutate, v !== w))) ==
+        wc("mutate", "v !== w", "v .!== w")
+    @test msg(() -> mutate(tf; z = @specof(tf, :mutate, v ≡ w))) ==
+        wc("mutate", "v ≡ w", "v .=== w")
+    @test msg(() -> mutate(tf; z = @specof(tf, :mutate, v ≢ w))) ==
+        wc("mutate", "v ≢ w", "v .!== w")
+    @test msg(() -> mutate(tf; z = @specof(tf, :mutate, v + 1 === w))) ==
+        wc("mutate", "v + 1 === w", "v + 1 .=== w")
+    @test msg(() -> mutate(tf; z = @specof(tf, :mutate, 0 < v === w))) ==
+        wc("mutate", "v === w", "v .=== w")
+    @test msg(() -> mutate(tf; z = @specof(tf, :mutate, v !== missing))) ==
+        wc("mutate", "v !== missing", ".!ismissing.(v)")
+    # the dotted forms are the answer
+    @test where(gf, @specof(gf, :where, flag .=== true)).v == [1, 4, 5]
+    @test mutate(tf; z = @specof(tf, :mutate, flag .=== true)).z ==
+        [true, false, false, true, true]
+    @test mutate(tf; z = @specof(tf, :mutate, flag .!== true)).z ==
+        [false, true, true, false, false]
+    @test mutate(tf; z = @specof(tf, :mutate, 0 < v .=== w)).z ==
+        [true, false, true, false, true]
+    # a qualified head is the same test
+    @test msg(() -> mutate(tf; z = @specof(tf, :mutate, Base.:(===)(v, w)))) ==
+        wc("mutate", "v === w", "v .=== w")
+    @test msg(() -> mutate(tf; z = @specof(tf, :mutate, Core.:(===)(v, w)))) ==
+        wc("mutate", "v === w", "v .=== w")
+    @test msg(() -> where(gf, @specof(gf, :where, Base.:(===)(v, w)))) ==
+        wc("where", "v === w", "v .=== w")
+    @test msg(() -> where(gf, @specof(gf, :where, Core.:(===)(v, w)))) ==
+        wc("where", "v === w", "v .=== w")
+    @test msg(() -> where(gf, @specof(gf, :where, (===)(v, w)))) ==
+        wc("where", "v === w", "v .=== w")
+    @test @specof(tf, :mutate, Base.:(===)(1, 1)) === true
+    @test @specof(tf, :mutate, Core.:(===)(1, 2)) === false
+    # any module path, and the operators of every spelling
+    @test msg(() -> mutate(tf; z = @specof(tf, :mutate, Main.:(===)(v, w)))) ==
+        wc("mutate", "v === w", "v .=== w")
+    @test msg(() -> mutate(tf; z = @specof(tf, :mutate, Main.TableOps.:(!==)(v, w)))) ==
+        wc("mutate", "v !== w", "v .!== w")
+    @test msg(() -> mutate(tf; z = @specof(tf, :mutate, Base.:≡(v, w)))) ==
+        wc("mutate", "v ≡ w", "v .=== w")
+    @test msg(() -> mutate(tf; z = @specof(tf, :mutate, Core.:≢(v, w)))) ==
+        wc("mutate", "v ≢ w", "v .!== w")
+    @test @specof(tf, :mutate, Main.:(===)(1, 1)) === true
+    @test @specof(tf, :mutate, map(u -> Main.:(===)(u, 1), v)).second([1, 2]) ==
+        [true, false]
+    # a string literal keeps its quotes in the fix
+    @test msg(() -> where(gf, @specof(gf, :where, Core.:(===)(g, "a")))) ==
+        wc("where", "g === \"a\"", "g .=== \"a\"")
+    @test msg(() -> mutate(tf; z = @specof(tf, :mutate, "a" !== v))) ==
+        wc("mutate", "\"a\" !== v", "\"a\" .!== v")
+    @test msg(() -> mutate(tf; z = @specof(tf, :mutate, v === 'c'))) ==
+        wc("mutate", "v === 'c'", "v .=== 'c'")
+    @test rw(:(v === "a"))[1].args[5] == "v .=== \"a\""
+    @test rw(:("a" === missing))[1].args[5] == "ismissing.(\"a\")"
+    # an array or a skipmissing wrapper is a whole column too
+    @test msg(() -> mutate(tf; z = @specof(tf, :mutate, skipmissing(flag) === 1))) ==
+        wc("mutate", "skipmissing(flag) === 1", "skipmissing(flag) .=== 1")
+    M = [1 2; 3 4]
+    @test msg(() -> @specof(tf, :mutate, M === 1)) == wc("mutate", "M === 1", "M .=== 1")
+    @test msg(() -> TableOps._trapcall(:mutate, ismissing, "t", "f", skipmissing([1]))) ==
+        wc("mutate", "t", "f")
+    # a scalar on both sides is an ordinary identity test
+    k = 1
+    vv = [1, 2]
+    @test @specof(tf, :mutate, k === 1) === true
+    @test @specof(tf, :mutate, $k !== 1) === false
+    @test @specof(tf, :mutate, k ≡ 1) === true
+    @test @specof(tf, :mutate, 0 < k === 1) === true
+    s = @specof(tf, :mutate, sum(v) === 15)
+    @test s.first == [:v] && s.second([1, 2, 12]) === true
+    @test msg(() -> @specof(tf, :mutate, vv === vv)) ==
+        wc("mutate", "vv === vv", "vv .=== vv")
+    @test @specof(tf, :mutate, map(u -> u === 1, v)).second([1, 2]) == [true, false]
+end
+
+@testset "spec: a function held by a name is not a constant" begin
+    pred = tt -> tt.v .> 2
+    @test @specof(t, :where, pred) === pred
+    tv = Table(; v = [1, 2, 3, 4])
+    @test where(tv, @specof(tv, :where, pred)).v == [3, 4]
+    k = 3
+    @test @specof(tv, :where, k > 2) isa Returns
+end
+
+@testset "spec: an assignment in a condition or a branch is refused" begin
+    x9(got) = "@mutate: an assignment or a ! call inside a condition or branch is not " *
+        "supported in an expression. Got $got. Both branches run for every row. " *
+        "Compute the values before, for example a = …; b = …; c ? a : b."
+    ex(e) = msg(() -> TableOps._specexpr(:mutate, e))
+    @test ex(:(begin s = 0; true ? (s = 1) : (s = 2); x .+ s end)) == x9("s = 1")
+    @test ex(:(c ? x : (s = 2))) == x9("s = 2")
+    @test ex(:(c ? x : (s += 2))) == x9("s += 2")
+    @test ex(:(if (s = 1) > 0; x else y end)) == x9("s = 1")
+    @test ex(:(if c; x elseif (s = 2) > 0; y else x end)) == x9("s = 2")
+    @test ex(:(false && (s = 5))) == x9("s = 5")
+    @test ex(:(c || (s = 5))) == x9("s = 5")
+    @test ex(:(c ? (a, b) = (1, 2) : x)) == x9("(a, b) = (1, 2)")
+    @test ex(:(c ? (s = 1; s) : x)) == x9("s = 1")
+    @test ex(:(c ? let; s = 1; s end : x)) == x9("s = 1")
+    # both branches run, so a nested scope is refused too
+    # an iterator binds, it does not assign
+    @test ex(:(c ? [v + 1 for v in x if v > 0] : x)) === nothing
+    @test ex(:(c ? [u for v in x for u in (v,)] : x)) === nothing
+    @test ex(:(c ? map(v -> v + 1, x) : x)) === nothing
+    @test ex(:(c ? map(v -> (s = v; s), x) : x)) == x9("s = v")
+    @test ex(:(c ? [(s = v) for v in x] : x)) == x9("s = v")
+    @test ex(:(c ? map(x) do v; s = v; s end : x)) == x9("s = v")
+    @test ex(:(begin s = 0.0; false ? map(v -> (s = v), x) : x; x .+ s end)) == x9("s = v")
+    @test ex(:(begin s = 0.0; true ? x : map(v -> (s = v), x); x .+ s end)) == x9("s = v")
+    @test ex(:(begin y = s; false ? map(v -> (s = v), x) : x; x .+ s end)) == x9("s = v")
+    @test ex(:(begin s = 0.0; false ? [v for v in x if (s = v) > 0] : x end)) ==
+        x9("s = v")
+    @test ex(:(begin s = 0.0; false ? [v for v in (s = 5.0; x)] : x end)) == x9("s = 5.0")
+    @test ex(:(begin s = 0.0; false && any(v -> (s = v; true), x) end)) == x9("s = v")
+    @test ex(:(begin s = 0.0; false ? map(x) do v; s = v end : x end)) == x9("s = v")
+    @test ex(:(begin a = [0.0]; false ? push!(a, 1.0) : a; x .+ length(a) end)) ==
+        x9("push!(a, 1.0)")
+    @test ex(:(c ? sort!.([x]) : x)) == x9("sort!.([x])")
+    @test ex(:(begin a = [0.0]; c ? Base.push!(a, 1) : x end)) == x9("Base.push!(a, 1)")
+    @test ex(:(begin a = [0.0]; c ? x : (a .= 9.0) end)) == x9("a .= 9.0")
+    @test ex(:(begin a = [0.0]; false ? (a |> empty!) : a; x .+ length(a) end)) ==
+        x9("a |> empty!")
+    @test ex(:(begin a = [0.0]; false ? (a .|> empty!) : a; x end)) == x9("a .|> empty!")
+    @test ex(:(begin a = [0.0]; c ? (a |> Base.empty!) : a; x end)) ==
+        x9("a |> Base.empty!")
+    @test ex(:(begin a = [0.0]; c ? (a |> length) : x end)) === nothing
+    # a free name changed in place is still X9
+    @test occursin("must not change a name in place", ex(:(c ? sort!(x) : x)))
+    # inside a lambda Julia's own ?: runs; a $ hole is an escape
+    @test ex(:(map(v -> v > 1 ? (s = v) : 0, x))) === nothing
+    @test ex(:(map(v -> v > 1 && (s = v), x))) === nothing
+    @test ex(Expr(:if, :c, Expr(:$, :(s = 5)), :x)) === nothing
+    @test ex(:(begin a = [0.0]; c ? x : sum!(a, x) end)) == x9("sum!(a, x)")
+    # a let binding and an assignment outside a branch are fine
+    @test ex(:(c ? (let a = 1; a end) : x)) === nothing
+    @test ex(:(begin s = 1; c ? s : x end)) === nothing
+    @test @specof(t, :mutate, begin a = 1; b = 2; true ? a : b end) == 1
 end

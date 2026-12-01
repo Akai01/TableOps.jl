@@ -14,6 +14,7 @@ end
 
 # The functions a spec calls; a macro spec has them.
 _calls(f) = ()
+_calls(r::_RowsFn) = _calls(r.f)
 
 struct Each{F}
     f::F
@@ -71,7 +72,7 @@ function _specs(verb::Symbol, args::Tuple, kwargs; allow_unnamed::Bool = false)
 end
 
 _spec(verb::Symbol, name::Symbol, x::Symbol) = ColSpec(name, [x], identity, ())
-_spec(verb::Symbol, name::Symbol, x::Function) = ColSpec(name, Symbol[], x, ())
+_spec(verb::Symbol, name::Symbol, x::Function) = ColSpec(name, Symbol[], x, _calls(x))
 _spec(verb::Symbol, name::Symbol, x::Each) = _argerror(verb,
     "each(f) needs a column to work on", Text("each(f)"), "Write :col => each(f).")
 

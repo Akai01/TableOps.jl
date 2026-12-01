@@ -255,3 +255,10 @@ end
         "group g = \"a\" has 1. Return one true or false per row, or a single one for " *
         "every row."
 end
+
+@testset "_calls of a macro function" begin
+    f = TableOps._MacroFn{false}(x -> x, (TableOps._Col(),), (sum, length))
+    s = TableOps._specs(:mutate, (), (; c = [:x] => f))[1]
+    @test s.calls == (sum, length) && s.f === f && s.inputs == [:x]
+    @test TableOps._calls(f) == (sum, length)
+end
