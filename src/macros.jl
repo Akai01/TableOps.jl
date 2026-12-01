@@ -1022,9 +1022,9 @@ otherwise the variable of that name, so `cols = [:a, :b]` and `@select(t, cols)`
 `startswith("re")`, `of_type(Real)`, `everything()` and a function of the name are written
 as in the function form. A range of columns `a:c` is an error, and so is a bare name that
 is not a column but holds a function (write `\$pred` to use `pred` as a predicate). The
-first argument is the table when it is a table when the code runs (a variable that
-holds one, or a call that returns one, as in `@select(load(), store)`); otherwise every
-argument is a column and the result is the pipe form, a function of a table. A keyword
+first argument is the table if, when the code runs, it holds or returns a table (a
+variable, or a call as in `@select(load(), store)`); otherwise every argument is a column
+and the result is the pipe form, a function of a table. A keyword
 `new = old` renames while selecting. Always write `@select(t, a)` with parentheses:
 without them the macro takes the rest of the line.
 
@@ -1172,13 +1172,15 @@ macro mutate(args...) _expand(:mutate, args) end
 
 [`where`](@ref) with bare column names: the rows where every condition is `true`
 (`missing` and `false` rows are dropped). See [`@mutate`](@ref) for how an expression is
-read. Always write the parentheses: `@where t where(x)` is Julia's `where` syntax for type
-parameters. A condition on columns gives one value per row; a condition on variables only
+read. Always write `@where(t, a)` with parentheses: without them the macro takes the rest
+of the line. A condition on columns gives one value per row; a condition on variables only
 (`@where(t, debug)`) or `n()` (`@where(gt, n() > 1)`) gives one value for the whole table,
 or the whole group. On a grouped table a condition on columns may give one value per group
 too: `@where(g, sum(revenue) > 10)` keeps whole groups, as SQL `HAVING` does; on a table
 without groups it is an error. The function form `where` has no such rule: it takes
-one value per row, and `t -> sum(t.x) > 3` is its HAVING.
+one value per row, and `t -> sum(t.x) > 3` is its HAVING. A first condition that names no
+column and returns a table is the table (see [`@select`](@ref)); in a stored pipe it is
+evaluated when the pipe is built, the other conditions each time it is applied.
 
 # Examples
 ```jldoctest

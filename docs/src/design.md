@@ -89,7 +89,7 @@ about 12 ms) *(own choice)*.
 | `WHERE` | `where` |
 | `GROUP BY` | `group_by` |
 | `SUM()`, `AVG()`, `COUNT(*)` | `summarize`, `tally` |
-| `HAVING` | `where` after `summarize` |
+| `HAVING` | `where` after `summarize`, `where(gt, t -> …)` on a grouped table, or `@where(gt, sum(x) > 3)` |
 | `ORDER BY` | `arrange` |
 | `SELECT DISTINCT` | `distinct` |
 | `LIMIT` | `slice_head` |
@@ -186,7 +186,8 @@ own functions for TableOps tables and have no pipe form, because `union(x)`
 already has a meaning in Julia.
 
 The macros only rewrite their arguments into the function form; they add no
-behaviour of their own.
+verb logic of their own (one exception: on a grouped table a `@where`
+condition may give one value per group, see Missing values).
 
 ### Column specifications in the function form
 
@@ -275,12 +276,13 @@ bind_rows(ts...; id = nothing)           bind_cols(ts...)
 | `revenue` | the column `revenue` if the table has one, otherwise the variable `revenue` |
 | `$threshold` | always the variable `threshold` |
 | `:revenue` | always the column `revenue` |
-| arithmetic and comparison operators: `+ - * / ^ % ÷ == != ≠ < <= ≤ > >= ≥`, `!`, unary `-` | elementwise: `.+`, `.==`, `.<`, `.!`, … |
+| arithmetic and comparison operators: `+ - * / ^ % ÷ == != ≠ < <= ≤ > >= ≥ ≈ ≉`, `!`, `&`, `\|`, `⊻`, unary `-` | elementwise: `.+`, `.==`, `.<`, `.!`, `.&`, … |
 | `a && b`, `a \|\| b` | `a .& b`, `a .\| b` (three-valued with `missing`) |
 | `a < b < c` | `(a .< b) .& (b .< c)` |
 | `c ? a : b` | `ifelse.(c, a, b)` |
-| `x in s`, `x ∈ s` | `in.(x, Ref(s))`: membership of each element in `s` |
-| `===`, `!==` | unchanged (identity, not elementwise) |
+| `x in s`, `x ∈ s`, `x ∉ s` | `in.(x, Ref(s))`, `∉.(x, Ref(s))`: membership of each element in `s` |
+| `//`, `\`, `<<`, `>>`, `~` | unchanged: not elementwise (`\` of two vectors is a least-squares solve) |
+| `===`, `!==`, `≡`, `≢` | an error for a column (one value for the whole column); write `.===`, `.!==` (`ismissing.(x)` for `x === missing`, `.!isnothing.(x)` for `x !== nothing`) |
 | `sum(revenue)`, `myfun(x)` | unchanged: the function gets whole columns |
 | `log.(revenue)` | unchanged: elementwise because the user wrote the dot |
 | `n()` | the number of rows in the current group (macros only; `n` is not exported, so users keep `n` as a variable name; the function form writes `t -> nrow(t)`) |
@@ -297,13 +299,118 @@ bind_rows(ts...; id = nothing)           bind_cols(ts...)
 - Names bound inside the expression are not rewritten: lambda arguments
   (`x -> x + 1`), comprehension and generator variables, `let` bindings, and
   keyword names in calls (`round.(x; digits = 2)`).
-- In `@select(dt, store)` the first argument is the table if it is a bare name
-  of a defined variable (`@isdefined`) that holds a table when the code runs;
-  otherwise every argument is a column and the macro returns the pipe form.
-  Corner case: if a variable holding a table has the same name as a column the
-  user means, writing `:name` forces the column.
-- `where (x)` with a space before the parenthesis is a Julia parse error; the
-  docs always write `where(x)`.
+- Inside a lambda, a comprehension, a generator or a `do` block written in the
+  expression, operators are not dotted: they keep Julia's meaning for one
+  element (`map(v -> v == [1, 2], lists)` gives one `Bool` per row). The names
+  used in it are still resolved as columns or variables *(own choice)*.
+- The Base functions that test one value give one value when they get a whole
+  column, so in an expression they are an error when an argument is a vector (a
+  column, a computed column such as `x + 1`, or a vector variable;
+  `ismissing(sum(x))` is fine): `ismissing`, `isnothing`, `iszero`, `isreal`,
+  `isunordered`, `isascii`, the path tests (`ispath`, `isfile`, `isdir`,
+  `islink`, `isfifo`, `issocket`, `isblockdev`, `ischardev`, `ismount`,
+  `issetuid`, `issetgid`, `issticky`), the value and type tests (`isbits`,
+  `isimmutable`, `ismutable`, `isabstracttype`, `isbitstype`, `isconcretetype`,
+  `isdispatchtuple`, `ismutabletype`, `isprimitivetype`, `isstructtype`), and
+  with two arguments `isequal`, `isless`, `isapprox` and `isa` (`x isa T`);
+  `coalesce`, `something`, `string`, `repr`, `cmp`, `max`, `min`, `minmax` and
+  `clamp` with a vector among the arguments; `get` and `haskey` with a vector as
+  the key; so is every identity comparison, `x === y`, `x !== y`, `x ===
+  missing`, `x !== nothing` (and `≡`, `≢`). Each would silently ignore every row
+  (in a grouped `@where`, keep or drop a whole group). The error names the fix,
+  the same call with a dot: `ismissing.(x)`, `isapprox.(x, y)`,
+  `.!ismissing.(x)`. `x ≈ y` and `x ≉ y` are dotted like the other comparison
+  operators. The check looks at the values when the code runs, outside nested
+  lambdas and comprehensions; to compare two whole vectors on purpose, call a
+  function of your own. The list was found by calling the `is…` functions of
+  Base on whole vectors *(own choice)*.
+- An expression must not change its input in place: `x .= …`, `x .+= …`, `x[i] =
+  …`, `x.f = …` and calls of functions whose name ends in `!` (`sort!(x)`,
+  `push!(x, 1)`, `x |> sort!`) on a column or variable name are errors (the
+  verbs never modify their input); write the new value (`x = x .+ 1`,
+  `sort(x)`), copy first (`t = copy(x)`, then change `t`), or write `$x` to
+  change a variable on purpose. Forced columns (`:x`) are always checked; inside
+  `@.` an `=` is `.=` and is checked too. A name bound to `x` itself or to a
+  view or alias of it (`t = x`, `t = view(x, 1:2)`, `t = ifelse(c, x, y)`) is
+  checked as well; only the calls `copy deepcopy similar zeros ones fill collect
+  falses trues Vector Array Dict Set sort map filter reverse unique vcat hcat
+  cat` (also with curly forms such as `Vector{Int}(…)` and as `x |> copy`),
+  dotted calls, the elementwise operators, array literals, `T[]` and
+  comprehensions are taken as new arrays, so write `t = copy(x)`. A call, `'` or
+  macro on the left of `.=` is an error unless it is one of those calls. Lambda
+  parameters and `$x` are not checked. Only the direct forms are seen: a
+  function that changes its argument (without `!` in its name, or through a
+  helper such as `foreach(sort!, (x,))` or `sort! ∘ identity`), an element
+  reached through a lambda parameter, a container that holds `x` (`t = [x]; t[1]
+  .= 0`, `fill(x, n)`, `copy([x])`), `shuffle!($rng, x)` and `x[]` change the
+  column unseen, as in the function form. Any other left side that is not a
+  name, `$x` or a new array (`(x::Vector{Int}) .= 0`, `(true ? x : y) .= 0`) is
+  an error *(own choice)*.
+- Questions about a whole column are allowed and give one value for the column:
+  `isempty`, `issorted`, `isperm`, `allunique`, `isdisjoint`, `issetequal`,
+  `issubset` (and `⊆ ⊇ ⊈ ⊉ ⊊ ⊋`), `∋ ∌`, `all`, `any`, `isassigned`,
+  `isdefined`. `isempty(x)` of a string column asks whether the column has no
+  rows; write `isempty.(x)` to test each string.
+- A spec that names no column (`k * 2`, `rand()`, `sum($v)`) is computed once
+  for the whole table, not per group: `rand()` in a grouped `@mutate` is the
+  same value in every group.
+- An assignment (`s = …`, `s += …`) or a call of a `…!` function inside `c ? a :
+  b`, `if`, `&&` or `||` is an error, also inside a lambda or comprehension
+  written there, because both branches are computed for every row: write `a = …;
+  b = …; c ? a : b`. (A `?:` inside a lambda keeps Julia's meaning.) `$(…)` is
+  an escape.
+- A Symbol that is a whole specification is the column of that name, as `name =
+  :y` is in the function form: `y = :x`, and `y = k` or `y = $k` with `k = :x`,
+  and `y = $(:x)`, all copy the column `x`. Inside a larger expression `$(:x)`
+  is the Symbol itself, a value.
+- A variable is seen where the macro call runs: a name that a function assigns
+  only later, or on a branch not taken, is not defined there, so it is the error
+  below.
+- A name that is neither a column nor a variable is an `ArgumentError` naming
+  both possibilities (and a close column name, when exactly one is close).
+  `missing`, `nothing`, `end` and `begin` are never columns.
+- `$e` is any Julia expression, evaluated once in the user's scope and used as a
+  value: `$threshold` forces a variable, `$(:a)` is the Symbol `:a` inside an
+  expression, `$(limit + 1)` a computed value. `:name` inside an expression is
+  the column vector, never a Symbol.
+- A string with interpolation, `"id_$x"`, is `string.("id_", x)`: one string per
+  row.
+- In a picker position (`select`, `group_by`, `arrange`, …) a bare name is a
+  column when the table has one, otherwise the variable (`cols = [:a, :b]` then
+  `@select(dt, cols)`); a variable that holds a function is an error (write
+  `$pred` to use it as a predicate); `:a`, strings and functions written in
+  place are used as they are; `-p` is `except(p)`; `[a, b]` is a vector of
+  names; `a:c` is an error (name the columns); `desc` takes a name, not an
+  expression; any other expression is Julia in the user's scope. Keyword values
+  (`n`, `by_group`, `sort`, `keep_all`, `with_ties`, `rng`, `replace`, `name`)
+  are always Julia values, never column names.
+- In `@mutate`, a later specification sees the columns made by the earlier ones;
+  `@summarize` specifications are independent.
+- `sum(revenue)` of one column is the function form `:revenue => sum` (the fast
+  reductions apply); `n()` is the number of rows of the group, without reading a
+  column. A lambda (`name = t -> …`, or a whole `@where` condition `t -> …`) or
+  a `lhs => f` pair as a whole specification is the function form and is used as
+  it is.
+- The first argument is the table in these cases: a macro call
+  (`@select(@where(t, x > 1), store)`), and a first argument that is not a bare
+  name when there are more positional arguments than the pipe form of the verb
+  takes (`@slice_min(load(), revenue)`; `@slice`, `@slice_min`, `@slice_max` and
+  `@pull` take one, `@slice_head`, `@slice_tail`, `@slice_sample` and `@ungroup`
+  none), both decided when the macro expands; a bare name of a variable that
+  holds a table; and any other first argument that is not a column reference and
+  returns a table (`@select(load(), store)` works like `@select(load(),
+  :store)`, for every verb), both decided when the code runs. In `@mutate` and
+  `@summarize` any unnamed first expression that is not a bare name is the
+  table. In `@where` a first condition that names no column and whose value is a
+  table is the table. Otherwise every argument is a column or a value, and the
+  macro returns the pipe form, a function of a table. In a stored pipe (`p =
+  @where(flag(), revenue > 1)`) such a column-free first condition is evaluated
+  once, when the pipe is built; the other conditions are evaluated for each
+  table the pipe is applied to. If a variable holding a table has the same name
+  as a column the user means, `:name` forces the column.
+- Write the parentheses, `@where(t, x > 1)`. Without them the macro takes the
+  rest of the line as its arguments (`t |> @where x > 1 |> f` passes `x > 1 |>
+  f`), and `where (x)` with a space is a Julia parse error.
 
 ## Behaviour
 
@@ -319,6 +426,17 @@ bind_rows(ts...; id = nothing)           bind_cols(ts...)
   combines them with AND. A condition on columns must give one value per row;
   only a function of the table may give one value for the whole table
   *(own choice)*.
+  On a grouped table the macro `@where` may give one value for a group (a single
+  value, or a vector of length 1): `@where(g, sum(revenue) > 10)` keeps all the
+  group's rows when it is `true` and drops them when it is `false` or `missing`,
+  as SQL `HAVING` does. The function form does not: there `where(gt, :x => f)`
+  must give one value per row, because Julia's `==`, `in` and `ismissing` on a
+  whole column give one `Bool` (`:x => ==(1)`), which would silently keep or
+  drop whole groups; write `where(gt, t -> sum(t.x) > 3)` for a condition on the
+  group. The macro rewrites operators element by element and refuses the
+  whole-column predicates (`ismissing(x)`, `isequal(x, v)`, `isapprox(x, y)`,
+  …), so its one value is an aggregate the user wrote. On a grouped table with
+  no rows the result has no rows, as in SQL.
 - **Grouping:** all `missing` keys form one group, listed last. In `distinct`
   and `tally`, `missing` is one key as well, so the verbs agree; `distinct` keeps
   the first occurrence, in the original order (see Order) *(own choice)*.
