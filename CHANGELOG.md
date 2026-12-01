@@ -24,6 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In a macro, a first argument that is a table when the code runs is the table, also a
   call that returns one (`@select(load(), store)`); `pull()`, `slice()`, `slice_min()` and
   `slice_max()` without their argument are an `ArgumentError`.
+- Macro rules: a bare name is the column if the table has one, otherwise the variable;
+  `$name` forces the variable and `:name` the column. `sum(revenue)` of one column is
+  `:revenue => sum`, so the fast reductions apply, and `n()` is the number of rows of the
+  group. `c ? a : b` is `ifelse.(c, a, b)` and evaluates both branches; an `if` without
+  `else` is an error. A name that is neither a column nor a variable is an error that
+  names both; a bare name in a picker position that holds a function is an error too
+  (write `$pred`).
 - Column pickers print as written: `everything()`, `of_type(Int64)`,
   `except(:a, "b")`.
 - `group_by`, `ungroup` and `GroupedTable`: the group index is computed once;

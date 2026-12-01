@@ -30,7 +30,16 @@ makedocs(;
     modules = [TableOps],
     authors = "Resul Akay and contributors",
     format,
-    pages = ["Home" => "index.md", "Design" => "design.md"],
+    pages = [
+        "Home" => "index.md",
+        "Column pickers" => "pickers.md",
+        "Column specifications" => "specs.md",
+        "Column verbs" => "columns.md",
+        "Row verbs" => "rows.md",
+        "Grouping" => "grouping.md",
+        "Macros" => "macros.md",
+        "Design" => "design.md",
+    ],
     checkdocs = :exports,
     repo_kwargs...,
 )

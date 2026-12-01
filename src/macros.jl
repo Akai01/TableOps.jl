@@ -1153,9 +1153,9 @@ of the columns it names, and the operators work element by element:
 - `a && b`, `a || b`, `!a`: one value per row, three-valued with `missing` like `&`, `|`
   and `!`; a condition that is not `Bool` or `missing` (an `Int`) is an error, not a bitwise
   result; `a < b < c`:
-  `(a .< b) .& (b .< c)`; `c ? a : b`: `ifelse.(c, a, b)`; `x in s`, `x ∈ s`:
-  `in.(x, Ref(s))`; `x ∉ s`: `∉.(x, Ref(s))`; `"id_\$x"`: `string.("id_", x)`, one
-  string  per row;
+  `(a .< b) .& (b .< c)`; `c ? a : b`: `ifelse.(c, a, b)`, which evaluates both branches;
+  `x in s`, `x ∈ s`: `in.(x, Ref(s))`; `x ∉ s`: `∉.(x, Ref(s))`; `"id_\$x"`:
+  `string.("id_", x)`, one string per row;
 - `sum(revenue)`, `myfun(x)`: unchanged, the function gets whole columns; `log.(revenue)`:
   unchanged, elementwise because you wrote the dot;
 - `n()`: the number of rows in the group; `var"unit price"`: the column named `unit price`.

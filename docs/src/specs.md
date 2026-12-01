@@ -1,0 +1,5 @@
+# Column specifications
+
+```@docs
+each
+```
