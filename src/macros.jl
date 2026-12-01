@@ -933,12 +933,27 @@ end
 _recipe(mode::Symbol, verb::Symbol, x) =
     mode === :pick ? _pickexpr(verb, x) : mode === :spec ? _specexpr(verb, x) : x
 
+# Positional arguments the pipe form of a verb takes.
+const _PIPEARITY = Dict(:slice => 1, :slice_min => 1, :slice_max => 1, :pull => 1,
+    :slice_head => 0, :slice_tail => 0, :slice_sample => 0, :ungroup => 0)
+
+# Slice rows are plain Julia, so n() has no meaning.
+function _nofn(e)
+    e isa Expr || return
+    e == Expr(:call, :n) && _argerror(_macroname(:slice),
+        "n() is not available in the rows", Text("n()"),
+        "Use slice_tail(t; n = 1) for the last row, or " *
+        "slice_head(t; n = k) for the first k rows.")
+    foreach(_nofn, e.args)
+end
+
 function _expand(verb::Symbol, args)
     pmode, kmode = _MODES[verb]
     pos, kws = _split(verb, args)
     named = pmode === :spec && verb !== :where
-    given = !isempty(pos) && !(pos[1] isa Symbol) &&
-        (Meta.isexpr(pos[1], :macrocall) || named)
+    verb === :slice && foreach(_nofn, pos)
+    given = !isempty(pos) && !(pos[1] isa Symbol) && (Meta.isexpr(pos[1], :macrocall) ||
+        named || length(pos) > get(_PIPEARITY, verb, typemax(Int)))
     tbl = given ? popfirst!(pos) : nothing
     if named
         for (i, x) in enumerate(pos)
@@ -966,8 +981,12 @@ function _mrun(f, cand, pos::Tuple, kwn::Tuple, kwv::Tuple)
     if cand !== _UNDEF && _istable(cand)
         return _mapply(f, _table(cand, verb), Base.tail(pos), kwn, kwv)
     end
+    _plain(pos) && _plain(kwv) && return f(pos...; NamedTuple{kwn}(kwv)...)
     t -> _mapply(f, _table(t, verb), pos, kwn, kwv)
 end
+
+# No column reference in it: the function form's own pipe.
+_plain(rs::Tuple) = !any(r -> r isa Union{_NameRef,_Later,_MSpec}, rs)
 
 function _mapply(f, t, pos::Tuple, kwn::Tuple, kwv::Tuple)
     verb = nameof(f)
@@ -1162,7 +1181,7 @@ julia> @where(t, revenue > limit).store
  "A"
  "A"
 
-julia> g = group_by(t, :store);
+julia> g = @group_by(t, store);
 
 julia> @where(g, sum(revenue) > 10).revenue
 2-element Vector{Float64}:
@@ -1181,3 +1200,214 @@ julia> nrow(@where(t, revenue > \$revenue))
 ```
 """
 macro where(args...) _expand(:where, args) end
+"""
+    @arrange(t, keys...; by_group = false)
+    t |> @arrange(keys...; by_group = false)
+
+[`arrange`](@ref) with bare column names; `desc(revenue)` sorts descending. A key is a
+column name (or a variable that holds one; `\$key` forces the variable): compute anything
+else with [`@mutate`](@ref) first.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> t = Table(; store = ["A", "A", "B"], revenue = [10.0, 20.0, 5.0]);
+
+julia> @arrange(t, desc(revenue)).revenue
+3-element Vector{Float64}:
+ 20.0
+ 10.0
+  5.0
+```
+"""
+macro arrange(args...) _expand(:arrange, args) end
+"""
+    @distinct(t, picks...; keep_all = false)
+    t |> @distinct(picks...; keep_all = false)
+
+[`distinct`](@ref) with bare column names.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> t = Table(; store = ["A", "A", "B"], revenue = [10.0, 20.0, 5.0]);
+
+julia> @distinct(t, store).store
+2-element Vector{String}:
+ "A"
+ "B"
+```
+"""
+macro distinct(args...) _expand(:distinct, args) end
+"""
+    @slice(t, rows)
+    t |> @slice(rows)
+
+[`slice`](@ref): `rows` is an ordinary Julia expression (a range, a vector), not read for
+column names.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> t = Table(; store = ["A", "A", "B"], revenue = [10.0, 20.0, 5.0]);
+
+julia> @slice(t, 2:3).revenue
+2-element Vector{Float64}:
+ 20.0
+  5.0
+```
+"""
+macro slice(args...) _expand(:slice, args) end
+"""
+    @slice_head(t; n)
+    t |> @slice_head(; n)
+
+[`slice_head`](@ref). The keyword values (`n`, and in the other `@slice_*` macros
+`with_ties`, `rng`, `replace`) are ordinary Julia expressions, never column names.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> t = Table(; store = ["A", "A", "B"], revenue = [10.0, 20.0, 5.0]);
+
+julia> @slice_head(t; n = 2).revenue
+2-element Vector{Float64}:
+ 10.0
+ 20.0
+```
+"""
+macro slice_head(args...) _expand(:slice_head, args) end
+"""
+    @slice_tail(t; n)
+    t |> @slice_tail(; n)
+
+[`slice_tail`](@ref); see [`@slice_head`](@ref).
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> t = Table(; store = ["A", "A", "B"], revenue = [10.0, 20.0, 5.0]);
+
+julia> @slice_tail(t; n = 1).revenue
+1-element Vector{Float64}:
+ 5.0
+```
+"""
+macro slice_tail(args...) _expand(:slice_tail, args) end
+"""
+    @slice_min(t, col; n = 1, with_ties = true)
+    t |> @slice_min(col; n = 1, with_ties = true)
+
+[`slice_min`](@ref) with a bare column name.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> t = Table(; store = ["A", "A", "B"], revenue = [10.0, 20.0, 5.0]);
+
+julia> @slice_min(t, revenue).store
+1-element Vector{String}:
+ "B"
+```
+"""
+macro slice_min(args...) _expand(:slice_min, args) end
+"""
+    @slice_max(t, col; n = 1, with_ties = true)
+    t |> @slice_max(col; n = 1, with_ties = true)
+
+[`slice_max`](@ref) with a bare column name.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> t = Table(; store = ["A", "A", "B"], revenue = [10.0, 20.0, 5.0]);
+
+julia> @slice_max(t, revenue).store
+1-element Vector{String}:
+ "A"
+```
+"""
+macro slice_max(args...) _expand(:slice_max, args) end
+"""
+    @slice_sample(t; n, rng, replace = false)
+    t |> @slice_sample(; n, rng, replace = false)
+
+[`slice_sample`](@ref); `rng` is required, as in the function form.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> struct FirstRNG end
+
+julia> Base.rand(::FirstRNG, r::UnitRange{Int}) = first(r);
+
+julia> t = Table(; store = ["A", "A", "B"], revenue = [10.0, 20.0, 5.0]);
+
+julia> @slice_sample(t; n = 2, rng = FirstRNG()).revenue
+2-element Vector{Float64}:
+ 10.0
+  5.0
+```
+"""
+macro slice_sample(args...) _expand(:slice_sample, args) end
+"""
+    @group_by(t, picks...; sort = true)
+    t |> @group_by(picks...; sort = true)
+
+[`group_by`](@ref) with bare column names.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> t = Table(; store = ["A", "A", "B"], revenue = [10.0, 20.0, 5.0]);
+
+julia> @group_by(t, store) isa GroupedTable
+true
+```
+"""
+macro group_by(args...) _expand(:group_by, args) end
+"""
+    @ungroup(gt)
+    gt |> @ungroup()
+
+[`ungroup`](@ref).
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> t = Table(; store = ["A", "A", "B"], revenue = [10.0, 20.0, 5.0]);
+
+julia> @ungroup(@group_by(t, store)) === t
+true
+```
+"""
+macro ungroup(args...) _expand(:ungroup, args) end
+"""
+    @tally(t, picks...; name = :n)
+    t |> @tally(picks...; name = :n)
+
+[`tally`](@ref) with bare column names; `name` is an ordinary Julia value.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> t = Table(; store = ["A", "A", "B"], revenue = [10.0, 20.0, 5.0]);
+
+julia> @tally(t, store).n
+2-element Vector{Int64}:
+ 2
+ 1
+```
+"""
+macro tally(args...) _expand(:tally, args) end

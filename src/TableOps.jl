@@ -11,7 +11,9 @@ export Table, as_table, nrow, ncol, glimpse
 export AbstractSelector, resolve, everything, of_type, except
 export each
 export select, rename, relocate, pull, mutate
-export @select, @rename, @relocate, @pull, @mutate, @where
+export @select, @rename, @relocate, @pull, @mutate, @where, @arrange, @distinct, @slice,
+    @slice_head, @slice_tail, @slice_min, @slice_max, @slice_sample, @group_by, @ungroup,
+    @tally
 export where, arrange, desc, distinct
 export slice, slice_head, slice_tail, slice_min, slice_max, slice_sample
 export GroupedTable, group_by, ungroup

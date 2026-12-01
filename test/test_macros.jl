@@ -2041,3 +2041,118 @@ end
     c = Table(; sum = [1, 2], count = [3, 4])
     @test @mutate(c, v = sum + count).v == [4, 6]
 end
+
+@testset "rows: arrange distinct slice" begin
+    @check_macro(arrange(dt, :revenue), @arrange(dt, revenue))
+    @check_macro(arrange(dt, desc(:revenue)), @arrange(dt, desc(revenue)))
+    @check_macro(arrange(dt, :store, desc(:date)), @arrange(dt, store, desc(date)))
+    @check_macro(arrange(dt, desc("revenue")), @arrange(dt, desc("revenue")))
+    @check_macro(arrange(dt, :date; by_group = false), @arrange(dt, date; by_group = false))
+    @check_macro(arrange(gt, :revenue; by_group = true),
+                 @arrange(gt, revenue; by_group = true))
+    @check_macro(distinct(dt, :store), @distinct(dt, store))
+    @check_macro(distinct(dt, :store; keep_all = true),
+                 @distinct(dt, store; keep_all = true))
+    @check_macro(distinct(dt, :store, :date), @distinct(dt, store, date))
+    @check_macro(distinct(dt, :store, :date), @distinct(dt, [store, date]))
+    @check_macro(distinct(dt), @distinct(dt))
+    @check_macro(slice(dt, 2:3), @slice(dt, 2:3))
+    @check_macro(slice(dt, [3, 1]), @slice(dt, [3, 1]))
+    r = [2]
+    @check_macro(slice(dt, [2]), @slice(dt, r))
+    @check_macro(slice_head(dt; n = 2), @slice_head(dt; n = 2))
+    @check_macro(slice_head(dt; n = 2), @slice_head(dt, n = 2))
+    k = 1
+    @check_macro(slice_tail(dt; n = 1), @slice_tail(dt; n = k))
+    @check_macro(slice_min(dt, :revenue; n = 2), @slice_min(dt, revenue; n = 2))
+    @check_macro(slice_max(dt, :revenue), @slice_max(dt, revenue))
+    @check_macro(slice_max(dt, :revenue; n = 2, with_ties = false),
+                 @slice_max(dt, revenue; n = 2, with_ties = false))
+    @check_macro(slice_min(gt, :revenue), @slice_min(gt, revenue))
+end
+
+@testset "groups: group_by ungroup tally" begin
+    y = @check_macro(group_by(dt, :store), @group_by(dt, store))
+    @test y isa GroupedTable
+    @check_macro(group_by(dt, :store; sort = false), @group_by(dt, store; sort = false))
+    @check_macro(group_by(dt, :store, :date), @group_by(dt, store, date))
+    @check_macro(group_by(dt, startswith("s")), @group_by(dt, startswith("s")))
+    @test @ungroup(gt) === ungroup(gt)
+    @test (gt |> @ungroup()) === ungroup(gt)
+    @check_macro(tally(dt, :store), @tally(dt, store))
+    @check_macro(tally(dt, :store; name = :count), @tally(dt, store; name = :count))
+    @check_macro(tally(dt), @tally(dt))
+    @check_macro(tally(gt), @tally(gt))
+end
+
+struct MacFirstRNG end
+Base.rand(::MacFirstRNG, r::UnitRange{Int}) = first(r)
+
+@testset "@slice_sample" begin
+    dt = Table(; a = [3, 1, 2], b = ["x", "y", "z"])
+    y = @check_macro(slice_sample(dt; n = 2, rng = MacFirstRNG()),
+                     @slice_sample(dt; n = 2, rng = MacFirstRNG()))
+    @test y.b == ["x", "z"]
+    rng = MacFirstRNG()
+    @test (dt |> @slice_sample(n = 3, rng = rng, replace = true)).b == ["x", "x", "x"]
+    @test msg(() -> @slice_sample(dt; n = 1)) == msg(() -> slice_sample(dt; n = 1))
+end
+
+@testset "stored pipe equals the function form's pipe" begin
+    r = [1]
+    p1 = @slice(r)
+    p2 = slice(r)
+    r[1] = 3
+    @test (dt |> p1).revenue == [10.0]
+    @test same_table(dt |> p1, dt |> p2)
+    @test msg(() -> @slice_head(n = -1)) == msg(() -> slice_head(n = -1))
+    @test msg(() -> @slice_head(n = -1)) ==
+        "slice_head: n must be a whole number of 0 or more. Got -1. " *
+        "Write, for example, n = 3."
+    @test msg(() -> @slice_tail(n = -1)) == msg(() -> slice_tail(n = -1))
+    # a pipe with a column reference still waits for the table
+    p = @arrange(revenue)
+    @test same_table(dt |> p, arrange(dt, :revenue))
+end
+
+@testset "keywords are values, never columns (D12)" begin
+    c = Table(; x = [3, 1, 2], n = [9, 8, 7], name = ["p", "q", "r"])
+    n = 2
+    name = :cnt
+    @test same_table(@slice_head(c; n = n), slice_head(c; n = 2))
+    @test same_table(@slice_head(c; n), slice_head(c; n = 2))
+    @test same_table(c |> @slice_head(n = n), slice_head(c; n = 2))
+    @test same_table(c |> @slice_head(; n), slice_head(c; n = 2))
+    @test same_table(@tally(c, x; name = name), tally(c, :x; name = :cnt))
+    @test same_table(@tally(c, x; name), tally(c, :x; name = :cnt))
+    @test same_table(c |> @tally(x; name), tally(c, :x; name = :cnt))
+    @test names(@tally(c, x; name)) == [:x, :cnt]
+end
+
+@testset "a call as first argument is the table when there are more arguments" begin
+    nt = (; x = [3, 1, 2], y = ["a", "b", "c"])
+    @test same_table(@ungroup(group_by(dt, :store)), dt)
+    @test same_table(@slice_head(as_table(nt); n = 1), slice_head(as_table(nt); n = 1))
+    @test same_table(@slice_tail(as_table(nt); n = 1), slice_tail(as_table(nt); n = 1))
+    @test same_table(@slice(Table(nt), 1:1), slice(Table(nt), 1:1))
+    @test same_table(@slice_min(Table(nt), x), slice_min(Table(nt), :x))
+    @test same_table(@slice_max(Table(nt), x; n = 2), slice_max(Table(nt), :x; n = 2))
+    @test @pull(Table(nt), x) == nt.x
+    # the pipe forms stay pipes
+    @test @slice(1:2) isa Function
+    @test @slice_head(; n = 1) isa Function
+    @test @slice_min(x) isa Function
+    @test @ungroup() isa Function
+    @test same_table(Table(nt) |> @slice(2:3), slice(Table(nt), 2:3))
+    @test same_table(Table(nt) |> @slice_min(x), slice_min(Table(nt), :x))
+end
+
+@testset "n() in the rows of @slice" begin
+    m = "@slice: n() is not available in the rows. Got n(). " *
+        "Use slice_tail(t; n = 1) for the last row, or slice_head(t; n = k) " *
+        "for the first k rows."
+    @test msg(() -> macroexpand(@__MODULE__, :(@slice(dt, n())))) == m
+    @test msg(() -> macroexpand(@__MODULE__, :(@slice(n())))) == m
+    @test msg(() -> macroexpand(@__MODULE__, :(@slice(dt, 1:n())))) == m
+    @test msg(() -> macroexpand(@__MODULE__, :(@slice(dt, [1, n() - 1])))) == m
+end

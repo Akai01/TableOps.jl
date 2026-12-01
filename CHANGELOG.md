@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   On a grouped table `@where` with a single value per group (`sum(revenue) > 10`) keeps or
   drops whole groups, as SQL `HAVING`; the function form `where` needs `t -> sum(t.x) > 10`
   for that.
+- Macros `@arrange`, `@distinct`, `@slice`, `@slice_head`, `@slice_tail`, `@slice_min`,
+  `@slice_max`, `@slice_sample`, `@group_by`, `@ungroup` and `@tally` with bare column
+  names; keyword values (`n`, `rng`, `name`, ...) are ordinary Julia values.
 - Column pickers print as written: `everything()`, `of_type(Int64)`,
   `except(:a, "b")`.
 - `group_by`, `ungroup` and `GroupedTable`: the group index is computed once;

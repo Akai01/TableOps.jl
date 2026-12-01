@@ -81,4 +81,15 @@ forces the variable, `:name` the column.
 @pull
 @mutate
 @where
+@arrange
+@distinct
+@slice
+@slice_head
+@slice_tail
+@slice_min
+@slice_max
+@slice_sample
+@group_by
+@ungroup
+@tally
 ```
