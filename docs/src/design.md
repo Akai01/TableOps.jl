@@ -212,6 +212,10 @@ A function always receives **whole columns**:
 `where(t, :revenue => each(>(100)))`, `mutate(t, r = :revenue => each(round))`
 *(own choice)*.
 
+A function whose name ends in `!` (`sort!`) is an error in a specification, as it would
+change the input table's column: write `sort` or a function that returns a new vector
+(`each(f!)` is not checked).
+
 `across(cols, fns; names = "{col}_{fn}")` stands among the specifications of `mutate` and
 `summarize`, without a name, and makes one spec `name = col => f` for each column that
 `cols` picks and each function in `fns` (a function, `each(f)`, a vector of functions, or a
@@ -226,7 +230,7 @@ and every function of one `across` reads the columns as they were before that `a
 columns. Two results with one name are an error (in `mutate` a name that an earlier spec
 made is replaced, as for any spec); a picker that picks nothing adds nothing, and a
 `summarize` left with no result is an error. Each function gets a whole column, so a
-function that tests one value (`ismissing`, `iszero`, the whole-column list of the macros)
+function meant for one value (`ismissing`, `string`, the whole-column list of the macros)
 or that changes its argument (a name ending in `!`) is an error: write `each(ismissing)`
 or `sort`. `across(cols)` without functions, `across` in `where` and `across` with a
 name are errors *(own choice; dplyr's `across` is sequential, replaces a column by default
@@ -355,8 +359,10 @@ bind_rows(ts...; id = nothing)           bind_cols(ts...)
 - An expression must not change its input in place: `x .= …`, `x .+= …`, `x[i] =
   …`, `x.f = …` and calls of functions whose name ends in `!` (`sort!(x)`,
   `push!(x, 1)`, `x |> sort!`) on a column or variable name are errors (the
-  verbs never modify their input); write the new value (`x = x .+ 1`,
-  `sort(x)`), copy first (`t = copy(x)`, then change `t`), or write `$x` to
+  verbs never modify their input; a function written `$f` or `$(f)` in the head
+  of a call or after `|>` is checked once, when the code runs, whatever its
+  argument); write the new value (`x = x .+ 1`, `sort(x)`), copy first
+  (`t = copy(x)`, then change `t`), or write `$x` to
   change a variable on purpose. Forced columns (`:x`) are always checked; inside
   `@.` an `=` is `.=` and is checked too. A name bound to `x` itself or to a
   view or alias of it (`t = x`, `t = view(x, 1:2)`, `t = ifelse(c, x, y)`) is
@@ -444,9 +450,10 @@ bind_rows(ts...; id = nothing)           bind_cols(ts...)
   `@summarize` any unnamed first expression that is not a bare name is the
   table. In `@where` a first condition that contains no bare name and whose
   value is a table is the table, and so is a call of a TableOps function that
-  returns a table
-  (`@where(group_by(t, :g), sum(x) > 1)`; `Table`, `as_table` and the verbs, not
-  `pull`), decided when the macro expands; for any other call write
+  returns a table, or a pipe whose last stage is one or a macro call
+  (`@where(group_by(t, :g), sum(x) > 1)`, `@where(t |> group_by(:g), ...)`;
+  `Table`, `as_table` and the verbs, not `pull`), decided when the macro
+  expands; for any other call write
   `$(f(x))` or pipe. Otherwise every argument is a column or a value, and the
   macro returns the pipe form, a function of a table. In a stored pipe (`p =
   @where(flag(), revenue > 1)`) such a first condition without a bare name is

@@ -28,6 +28,7 @@ mutable struct _Ctx
     names::Vector{Symbol}
     forced::Vector{Symbol}
     holes::Vector{Any}
+    fnholes::Vector{Int}
     calls::Vector{Any}
     usesn::Bool
     depth::Int
@@ -37,8 +38,8 @@ mutable struct _Ctx
     assigned::Vector{Symbol}
     known::Vector{Symbol}
 end
-_Ctx(verb::Symbol = :macro) = _Ctx(Symbol[], Symbol[], Any[], Any[], false, 0, verb, false,
-    Dict{Symbol,Any}(), Symbol[], Symbol[])
+_Ctx(verb::Symbol = :macro) = _Ctx(Symbol[], Symbol[], Any[], Int[], Any[], false, 0,
+    verb, false, Dict{Symbol,Any}(), Symbol[], Symbol[])
 
 # A name assigned and not bound yet is local to its scope.
 function _noteassign!(ctx::_Ctx, target, bound::Set{Symbol})
@@ -544,11 +545,22 @@ function _rwcall(e::Expr, bound::Set{Symbol}, ctx::_Ctx; plain::Bool = false)
             return _NPARAM
         end
     end
+    pipe = f in (:|>, :.|>) && length(args) == 2
+    rargs() = [pipe && i == 2 ? _rwfn(x, bound, ctx) : rw(x)
+               for (i, x) in enumerate(args)]
     if _ispath(f) && !(_root(f) in bound)
         (f isa Symbol && (Base.isoperator(f) || f === :in)) || _addcall!(ctx, f)
-        return Expr(:call, f, map(rw, args)...)
+        return Expr(:call, f, rargs()...)
     end
-    Expr(:call, rw(f), map(rw, args)...)
+    Expr(:call, _rwfn(f, bound, ctx), rargs()...)
+end
+
+# A $f ending in ! is checked once, when the spec is built.
+function _rwfn(x, bound::Set{Symbol}, ctx::_Ctx)
+    n = length(ctx.holes)
+    r = _rw(x, bound, ctx)
+    Meta.isexpr(x, :$) && push!(ctx.fnholes, n + 1)
+    r
 end
 
 function _rwdot(e::Expr, bound::Set{Symbol}, ctx::_Ctx)
@@ -560,7 +572,7 @@ function _rwdot(e::Expr, bound::Set{Symbol}, ctx::_Ctx)
         if _ispath(f) && !(_root(f) in bound)
             (f isa Symbol && Base.isoperator(f)) || _addcall!(ctx, f)
         else
-            f = rw(f)
+            f = _rwfn(f, bound, ctx)
         end
         return _dotted(f, map(rw, a[2].args)...)
     end
@@ -863,8 +875,10 @@ function _specexpr(verb::Symbol, e)
         forced, vals, Expr(:->, Expr(:tuple, params...), body), ctx.usesn,
         kind === :call1 ? e.args[1] : nothing, _callsexpr(ctx.calls))
     isempty(ctx.holes) && return mk
+    hs = [i in ctx.fnholes ? Expr(:call, _ref(:_nobangval), QuoteNode(ctx.verb), h) : h
+          for (i, h) in enumerate(ctx.holes)]
     Expr(:let, Expr(:block, [Expr(:(=), Symbol("#v", i), h)
-                             for (i, h) in enumerate(ctx.holes)]...), mk)
+                             for (i, h) in enumerate(hs)]...), mk)
 end
 
 _later(f, args...) = Expr(:call, _ref(:_Later), f, Expr(:tuple, args...))
@@ -983,7 +997,13 @@ function _calledname(e)
     f isa Symbol ? f : nothing
 end
 
-_tablecall(e) = _calledname(e) in _TABLEFNS
+function _tablecall(e)
+    _calledname(e) in _TABLEFNS && return true
+    Meta.isexpr(e, :call, 3) && e.args[1] === :|> || return false
+    r = e.args[3]
+    r isa Symbol ? r in _TABLEFNS :
+        Meta.isexpr(r, :macrocall) || _calledname(r) in _TABLEFNS
+end
 _acrosscall(e) = _calledname(e) === :across
 
 _acrossm(cols, fns, names) = across(cols, fns; names)
@@ -1305,7 +1325,8 @@ keeps whole groups, as SQL `HAVING` does; on a table without groups it is an err
 function form `where` has no such rule: it takes one value per row, and
 `t -> sum(t.x) > 3` is its HAVING. A first condition that contains no bare name
 and returns a table is the table (see [`@select`](@ref)), and so is a call of a TableOps
-function that returns a table, such as `group_by(t, :g)`; for any other call write
+function that returns a table, such as `group_by(t, :g)`, or a pipe whose last stage is
+one or a macro call (`t |> group_by(:g)`); for any other call write
 `\$(f(x))` or pipe. In a stored pipe a first condition that is a table is evaluated when
 the pipe is built, the other conditions each time it is applied.
 

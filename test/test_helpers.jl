@@ -931,8 +931,8 @@ end
 
 @testset "across refuses whole-column tests and in-place functions" begin
     t = Table(; a = [3.0, missing, 1.0], b = [0, 0, 0])
-    whole = "across: ismissing tests a whole column, not each value. Got ismissing. " *
-        "Write each(ismissing) to test each value."
+    whole = "across: ismissing works on one value, not a whole column. Got ismissing. " *
+        "Write each(ismissing) to apply it to each value."
     @test msg(() -> mutate(t, across([:a, :b], ismissing))) == whole
     @test msg(() -> @mutate(t, across([a, b], ismissing))) == whole
     @test msg(() -> summarize(t, across(:a, ismissing))) == whole
@@ -942,6 +942,9 @@ end
     @test mutate(t, across(:a, each(ismissing))).a_ismissing == [false, true, false]
     @test @mutate(t, across(a, each(ismissing))).a_ismissing == [false, true, false]
     @test summarize(t, across(:b, [sum, maximum])).b_sum == [0]
+    @test msg(() -> mutate(t, across(:a, string))) ==
+        "across: string works on one value, not a whole column. Got string. " *
+        "Write each(string) to apply it to each value."
     @test TableOps._checkfn(max) === nothing && TableOps._checkfn(sum) === nothing
     u = Table(; a = [3, 1, 2])
     bang = "across: sort! changes its argument, the input table would change. " *

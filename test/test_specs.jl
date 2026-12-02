@@ -262,3 +262,24 @@ end
     @test s.calls == (sum, length) && s.f === f && s.inputs == [:x]
     @test TableOps._calls(f) == (sum, length)
 end
+
+@testset "a function that ends in ! is refused in every verb" begin
+    u = Table(; a = [3.0, 2.0, 1.0], b = [1, 2, 3], g = ["x", "x", "y"])
+    keep = copy(getfield(u, :columns)[1])
+    bang(v, f) = "$v: $f changes its argument, the input table would change. " *
+        "Got $f. Write $(String(f)[1:end-1]) or a function that returns a new vector."
+    f!(x, y) = (x .= 0; x)
+    @test msg(() -> mutate(u, s = :a => sort!)) == bang(:mutate, :sort!)
+    @test msg(() -> mutate(u, s = [:a, :b] => f!)) == bang(:mutate, :f!)
+    @test msg(() -> summarize(u, s = :a => sort!)) == bang(:summarize, :sort!)
+    @test msg(() -> where(u, :a => sort!)) == bang(:where, :sort!)
+    @test msg(() -> where(u, [:a, :b] => f!)) == bang(:where, :f!)
+    gt = group_by(u, :g)
+    @test msg(() -> mutate(gt, s = :a => sort!)) == bang(:mutate, :sort!)
+    @test msg(() -> summarize(gt, s = :a => sort!)) == bang(:summarize, :sort!)
+    @test msg(() -> where(gt, :a => sort!)) == bang(:where, :sort!)
+    @test getfield(u, :columns)[1] == keep == [3.0, 2.0, 1.0]
+    @test mutate(u, s = :a => sort).s == [1.0, 2.0, 3.0]
+    @test mutate(gt, s = :a => sort).s == [2.0, 3.0, 1.0]
+    @test getfield(u, :columns)[1] == keep
+end

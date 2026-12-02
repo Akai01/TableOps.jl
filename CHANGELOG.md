@@ -20,8 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `@summarize`: one result for each picked column and function, `fns` a function, a vector
   or a `NamedTuple`; pickers leave out the group columns; it runs before the named
   specifications; `names` with `{col}` and `{fn}`; two results with one name, a function
-  that tests one value (`ismissing`; write `each(ismissing)`) and a function ending in `!`
-  are errors.
+  meant for one value (`ismissing`, `string`; write `each(ismissing)`) and a function ending
+  in `!` are errors.
 - Macros with bare column names: `@select`, `@rename`, `@relocate`, `@pull`
   (`@select(dt, store, revenue)` or `dt |> @select(store, revenue)`).
 - Macros `@mutate` and `@where` with bare column names (`@where(dt, revenue > 100)`).
@@ -138,3 +138,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `glimpse` (one line per column).
 - Package skeleton: module, test suite with Aqua.jl, documentation with the
   design, CI on Julia 1.10 and the latest release.
+
+### Fixed
+
+- A column specification with a function ending in `!` (`:a => sort!`) is an error in
+  every verb, as it changed the input table.
+- `@where(t |> group_by(:g), sum(a) > 1)` and `@where(t |> @group_by(g), ...)` give a
+  table, as `@where(group_by(t, :g), ...)` (a pipe whose last stage is a table function
+  or a macro call is the table).
+- A function that ends in `!` and is written `$f` in a macro expression (`$(sort!)(a)`,
+  `a |> $f!`) is an error, as `sort!(a)` is; it sorted the input column.

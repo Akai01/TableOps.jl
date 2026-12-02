@@ -82,7 +82,10 @@ function _specs(verb::Symbol, args::Tuple, kwargs; allow_unnamed::Bool = false)
 end
 
 _spec(verb::Symbol, name::Symbol, x::Symbol) = ColSpec(name, [x], identity, ())
-_spec(verb::Symbol, name::Symbol, x::Function) = ColSpec(name, Symbol[], x, _calls(x))
+function _spec(verb::Symbol, name::Symbol, x::Function)
+    _nobang(verb, x)
+    ColSpec(name, Symbol[], x, _calls(x))
+end
 _spec(verb::Symbol, name::Symbol, x::Across) = _argerror(verb,
     "across makes its own names", Text("$name = across(…)"),
     "Write across(cols, fns) without a name; names = \"{col}_{fn}\" sets the names.")
@@ -91,6 +94,7 @@ _spec(verb::Symbol, name::Symbol, x::Each) = _argerror(verb,
 
 function _spec(verb::Symbol, name::Symbol, x::Pair)
     inputs = _inputs(verb, x.first)
+    _nobang(verb, x.second)
     x.second isa Union{Function,Each} || _argerror(verb,
         "the right side of => must be a function or each(f)", x.second,
         "Write :a => f, where f takes whole columns, " *
@@ -163,9 +167,9 @@ its own and stands among the other specifications: `mutate(t, across(:a, cumsum)
 `names` is the template of the result names. `{col}` is the name of the column and `{fn}`
 the name of the function (`cumsum`) or its key in a `NamedTuple`. A lambda, and a
 function that holds values (`Base.Fix2(+, 1)`, `f ∘ g`, `Returns(1)`), has no name: give
-it one in a `NamedTuple`, or leave `{fn}` out of the template. A function that tests one
-value (`ismissing`) is an error, as is one that changes its argument (`sort!`): write
-`each(ismissing)` or `sort`.
+it one in a `NamedTuple`, or leave `{fn}` out of the template. A function meant for one
+value (`ismissing`, `string`) is an error, as is one that changes its argument (`sort!`):
+write `each(ismissing)` or `sort`.
 Two results with one name are an error; `names = "{col}"` replaces the columns.
 
 `across` picks the columns when the verb runs. In `mutate` every `across` runs before the
@@ -232,14 +236,22 @@ _fnpairs(fs::NamedTuple) = [(String(k), f) for (k, f) in pairs(fs)]
 function _checkfn(f::Function)
     n = nameof(f)
     lo, hi = get(_WHOLE, n, (0, -1))
-    lo <= 1 <= hi && _argerror(:across, "$n tests a whole column, not each value",
-        Text(string(n)), "Write each($n) to test each value.")
-    _isbang(n) && _argerror(:across, "$n changes its argument, the input table would " *
+    lo <= 1 <= hi && _argerror(:across, "$n works on one value, not a whole column",
+        Text(string(n)), "Write each($n) to apply it to each value.")
+    _nobang(:across, f)
+end
+_checkfn(f) = nothing
+
+# A bang function would change the input table's column.
+function _nobang(verb::Symbol, f::Function)
+    n = nameof(f)
+    _isbang(n) && _argerror(verb, "$n changes its argument, the input table would " *
         "change", Text(string(n)), "Write $(String(n)[1:end-1]) or a function that " *
         "returns a new vector.")
     nothing
 end
-_checkfn(f) = nothing
+_nobang(verb::Symbol, f) = nothing
+_nobangval(verb::Symbol, f) = (_nobang(verb, f); f)
 
 function _outname(verb::Symbol, tpl::String, col::Symbol, label)::Symbol
     out = replace(tpl, r"\{[^{}]*\}" => tok -> begin

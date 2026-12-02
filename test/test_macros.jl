@@ -2252,6 +2252,18 @@ end
     @test same_table(@where(group_by(dt, :store), sum(revenue) > 10),
                      @where(gt, sum(revenue) > 10))
     @test same_table(@where(as_table(dt), revenue > 6), c)
+    # a pipe into a table function is the table too
+    @test same_table(@where(dt |> group_by(:store), sum(revenue) > 10),
+                     @where(group_by(dt, :store), sum(revenue) > 10))
+    @test same_table(@where(dt |> @group_by(store), sum(revenue) > 10),
+                     @where(group_by(dt, :store), sum(revenue) > 10))
+    @test @where(dt |> @group_by(store), revenue > 6) isa GroupedTable
+    @test @where(dt |> group_by(:store), revenue > 6) isa GroupedTable
+    @test same_table(@where(gt |> ungroup, revenue > 6), c)
+    @test same_table(@where(dt |> select(:revenue) |> ungroup, revenue > 6),
+                     where(select(dt, :revenue), :revenue => each(>(6))))
+    # a pipe into a lambda is not known to return a table
+    @test @where(dt |> (x -> x), revenue > 6) isa Function
     # any other call is a condition, so the macro gives a function of a table
     @test @where(identity(dt), revenue > 6) isa Function
     # a literal Bool acts as a variable holding it (the function form refuses it)
@@ -2627,4 +2639,32 @@ end
     @test msg(() -> 5 |> @select(a)) == msg(() -> TableOps._table(5, :select))
     # mutate: a group column
     @test msg(() -> @mutate(gt, store = 1)) == msg(() -> mutate(gt; store = 1))
+end
+
+@testset "a \$-escaped function that ends in ! is refused" begin
+    t = Table(; a = [3.0, 2.0, 1.0], g = [1, 1, 2])
+    f! = sort!
+    f = sort
+    bang(verb) = "$verb: sort! changes its argument, the input table would change. " *
+        "Got sort!. Write sort or a function that returns a new vector."
+    for (verb, run) in (
+            (:mutate, () -> @mutate(t, s = $(sort!)(a))),
+            (:mutate, () -> @mutate(t, s = $f!(a))),
+            (:mutate, () -> @mutate(t, s = a |> $f!)),
+            (:mutate, () -> @mutate(t, s = $f!.(a))),
+            (:summarize, () -> @summarize(t, s = first($f!(a)))),
+            (:where, () -> @where(t, $f!(a)[1] > 0)),
+            (:mutate, () -> @mutate(group_by(t, :g), s = $f!(a))),
+            (:summarize, () -> @summarize(group_by(t, :g), s = first($f!(a)))))
+        @test msg(run) == bang("@$verb")
+        @test t.a == [3.0, 2.0, 1.0]
+    end
+    @test @mutate(t, s = $(sort)(a)).s == [1.0, 2.0, 3.0]
+    @test @mutate(t, s = $f(a)).s == [1.0, 2.0, 3.0]
+    @test @mutate(t, s = a |> $f).s == [1.0, 2.0, 3.0]
+    @test @mutate(group_by(t, :g), s = $f(a)).s == [2.0, 3.0, 1.0]
+    h = x -> x .+ 1
+    @test @mutate(t, s = $h(a)).s == [4.0, 3.0, 2.0]
+    @test @mutate(t, s = $(identity)(a)).s == [3.0, 2.0, 1.0]
+    @test t.a == [3.0, 2.0, 1.0]
 end
