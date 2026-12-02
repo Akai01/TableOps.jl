@@ -16,6 +16,7 @@ include("checks.jl")
     include("test_summarize.jl")
     include("test_statistics.jl")
     include("test_macros.jl")
+    include("test_helpers.jl")
     include("test_compat.jl")
 
     @testset "Aqua quality checks" begin

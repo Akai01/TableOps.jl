@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Vector helpers for `mutate`, `where` and `summarize`: `lag` and `lead` (`k`, `default`;
+  a negative `k` is an error, the result type follows the combine rule), `row_number`,
+  `min_rank`, `dense_rank`, `percent_rank`, `cume_dist` and `ntile` (`missing` stays
+  `missing`, `NaN` is the largest value, `percent_rank` of one value is `0.0`), `between`
+  (three-valued, as SQL) and `case_when(cond => value, …; default = missing)`. On a grouped
+  table they run once per group, so a `lag` starts again in each group.
+- `window_function(f)`: `true` for the window helpers; add a method for your own helper.
 - Macros with bare column names: `@select`, `@rename`, `@relocate`, `@pull`
   (`@select(dt, store, revenue)` or `dt |> @select(store, revenue)`).
 - Macros `@mutate` and `@where` with bare column names (`@where(dt, revenue > 100)`).

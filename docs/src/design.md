@@ -102,6 +102,8 @@ about 12 ms) *(own choice)*.
 | `CASE WHEN` | `case_when` |
 | `COALESCE` | `coalesce.` |
 | window `LAG`, `LEAD`, `ROW_NUMBER`, `RANK` | `lag`, `lead`, `row_number`, `min_rank` |
+| window `DENSE_RANK`, `PERCENT_RANK`, `CUME_DIST`, `NTILE` | `dense_rank`, `percent_rank`, `cume_dist`, `ntile` |
+| `x BETWEEN a AND b` | `between` |
 
 ## Core types
 
@@ -471,6 +473,38 @@ bind_rows(ts...; id = nothing)           bind_cols(ts...)
   (`drop_missing = true` removes them). Implicit missing values become
   explicit, never silently lost.
 
+### Helpers
+
+The helpers are functions of whole columns, so a grouped `mutate` runs them once per group
+(a `lag` starts again in each group) and a panel runs them per series; they take the rows in
+the order they have, and the user sorts first with `arrange` *(own choice)*.
+
+- `lag(x, k = 1; default = missing)` and `lead`: `k` is a non-negative integer. A negative
+  `k` is an error that names the other function, because a shift that silently looks ahead
+  leaks the future into a forecast; `k = 0` copies `x`; `k` of at least the length gives
+  only `default`. `default` is one value and joins the column's type by the combine rule
+  (a `missing` default makes `Union{Missing,T}`); text with numbers is an error. The type
+  comes from the types of the arguments, not from the values.
+- Ranks (`row_number`, `min_rank`, `dense_rank`, `percent_rank`, `cume_dist`, `ntile`):
+  `missing` stays `missing` and is not counted; `NaN` is an ordinary value, after `Inf`,
+  as `arrange` orders it, and `-0.0` equals `0.0` *(own choice; dplyr and pandas make
+  `NaN` missing, polars ranks it last)*. Equal values share the smallest place
+  (`min_rank`), the next number (`dense_rank`), or are numbered in row order
+  (`row_number`). `percent_rank` is `(min_rank - 1) / (m - 1)` with `m` the values that
+  are not missing, and `0.0` for one value (SQL; dplyr gives `NaN`); `cume_dist` is the
+  last place of the run over `m`. `ntile(x, k)` cuts the `m` values, sorted with
+  ties in row order, into `k` groups (limited to `m`) whose sizes differ by at most
+  one, the larger groups first (as SQL `NTILE`); equal values can fall in two groups.
+  A value without an order (`Complex`, `Any`) is an error.
+- `between(x, lo, hi)` is `(x >= lo) & (x <= hi)` with three-valued logic, as SQL and dplyr
+  do: `between([10], missing, 8)` is `[false]`, and with `lo > hi` every value of `x` that
+  is not `missing` gives `false`. Bounds are one value or one value per row.
+- `case_when(cond => value, …; default = missing)`: the first `true` condition wins, a
+  `missing` condition is not met (as SQL `CASE`), conditions are vectors of `Bool` or
+  `missing` of one length, values and `default` are one value or one value per row. The
+  values combine by the combine rule; the result can hold `missing` when `default` is
+  `missing` or a value can *(own choice)*.
+
 ### Order
 
 Every verb has a documented, deterministic output order.
@@ -733,8 +767,9 @@ options only choose among the documented behaviours of a verb.
 - **New column picker:** a subtype of `AbstractSelector` with a
   `resolve(selector, t)` method that returns the picked names; it may look at
   the names and the column types of the table `t`.
-- **New window helper:** a function of a whole column, registered the way `lag`
-  is so that it runs per group and per series.
+- **New window helper:** a function of a whole column. It already runs per group and per
+  series, because every specification does; a method `window_function(::typeof(f)) =
+  true` marks it so that a panel can refuse it over groups that mix series.
 - **New fast reduction:** a `grouped_reduce(::typeof(f), column, groups)` method;
   `summarize(:x => f)` then uses it.
 - **New table types** from other packages: methods for `Table`, `GroupedTable` or
@@ -807,3 +842,9 @@ Used to verify the decisions above.
   visualizer, an information workspace. *CHI*. doi:10.1145/108844.108874
 - Liu, Z. & Heer, J. (2014). The effects of interactive latency on exploratory
   visual analysis. *IEEE TVCG* 20(12). doi:10.1109/TVCG.2014.2346452
+- Kaufman, S., Rosset, S., Perlich, C. & Stitelman, O. (2012). Leakage in data mining:
+  formulation, detection, and avoidance. *ACM TKDD* 6(4), article 15.
+  doi:10.1145/2382577.2382579
+- Leis, V., Kundhikanjana, K., Kemper, A. & Neumann, T. (2015). Efficient processing of
+  window functions in analytical SQL queries. *PVLDB* 8(10), 1058-1069.
+  doi:10.14778/2794367.2794375
