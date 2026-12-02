@@ -505,3 +505,451 @@ end
     @test @summarize(gt, m = sum(x), r = n()).r == [2, 3]
     @test @mutate(gt, rank = min_rank(-x)).rank == [3, 2, 2, 1, 1]
 end
+
+ta = Table(; g = ["a", "a", "b"], a = [1.0, 4.0, 9.0], b = [9.0, 16.0, 25.0],
+          s = ["x", "y", "z"])
+B = [:g, :a, :b, :s]
+
+@testset "across: the specification" begin
+    a = across([:a, :b], each(sqrt))
+    @test a isa TableOps.Across && a.names == "{col}_{fn}"
+    @test sprint(show, a) == "across([:a, :b], each(sqrt); names = \"{col}_{fn}\")"
+    @test across(:a, sum; names = "x").names == "x"
+    @test across("a", (lo = minimum,)).fns == (lo = minimum,)
+    @test across(startswith("a"), [sum, maximum]) isa TableOps.Across
+    @test across(everything(), each(abs)) isa TableOps.Across
+    @test msg(() -> across(3, sum)) ==
+        "across: not a column picker. Got 3. Use a name, a vector of names, a predicate " *
+        "such as startswith(\"a\") or contains(r\"^q\"), everything(), of_type(T) " *
+        "or except(...)."
+    for bad in (5, "sum", Function[], (;), [sum, 3], (a = sum, b = 3), nothing)
+        @test msg(() -> across(:a, bad)) ==
+            "across: fns is not a function, a vector of functions or a NamedTuple. " *
+            "Got $(TableOps._fmt_value(bad)). Write a function, a vector of " *
+            "functions such as [sum, maximum], or a NamedTuple such as " *
+            "(total = sum, top = maximum)."
+    end
+    @test msg(() -> across(:a, sum; names = 3)) ==
+        "across: names must be a string. Got 3. Write names = \"{col}_{fn}\"."
+    @test msg(() -> across(:a)) ==
+        "across: needs the functions. Got :a. Write across(cols, fns), for example " *
+        "across(:a, sum)."
+    @test_throws MethodError across(:a, sum; foo = 1)
+end
+
+@testset "across in mutate" begin
+    r = mutate(ta, across([:a, :b], each(sqrt)))
+    @test names(r) == [B..., :a_sqrt, :b_sqrt]
+    @test r.a_sqrt == [1.0, 2.0, 3.0] && r.b_sqrt == [3.0, 4.0, 5.0]
+    @test r.a == ta.a && r.s === ta.s
+    # names
+    @test names(mutate(ta, across([:a, :b], each(sqrt); names = "{col}"))) == names(ta)
+    @test mutate(ta, across([:a, :b], each(sqrt); names = "{col}")).a == [1.0, 2.0, 3.0]
+    @test names(mutate(ta, across(:a, each(sqrt); names = "r_{col}_{fn}"))) ==
+        [B..., :r_a_sqrt]
+    r = mutate(ta, across(:a, x -> x; names = "{col}_copy"))
+    @test names(r) == [B..., :a_copy]
+    @test names(mutate(ta, across(:a, (up = each(abs), neg = x -> -x)))) ==
+        [B..., :a_up, :a_neg]
+    r = mutate(ta, across(:a, (up = each(abs), neg = x -> -x)))
+    @test r.a_neg == [-1.0, -4.0, -9.0]
+    @test names(mutate(ta, across([:a, :b], [cumsum, reverse]))) ==
+        [B..., :a_cumsum, :a_reverse, :b_cumsum, :b_reverse]
+    @test names(mutate(ta, across(:a, (; x = cumsum); names = "{fn}{col}"))) ==
+        [B..., :xa]
+    @test names(mutate(ta, across(:a, each(abs); names = "{col}{fn}{col}"))) ==
+        [B..., :aabsa]
+    @test names(mutate(ta, across(:a, cumsum; names = "total"))) == [B..., :total]
+    @test names(mutate(ta, across(:a, cumsum; names = "{col} {fn} 日本"))) ==
+        [B..., Symbol("a cumsum 日本")]
+    # pickers
+    @test names(mutate(ta, across(of_type(Real), cumsum))) ==
+        [B..., :a_cumsum, :b_cumsum]
+    @test names(mutate(ta, across(startswith("a"), cumsum))) == [B..., :a_cumsum]
+    r = mutate(ta, across(except(:g, :s), cumsum))
+    @test names(r) == [B..., :a_cumsum, :b_cumsum]
+    r = mutate(ta, across(["b", "a"], cumsum))
+    @test names(r) == [B..., :b_cumsum, :a_cumsum]
+    @test names(mutate(ta, across([:a, :a], cumsum))) == [B..., :a_cumsum]
+    @test names(mutate(ta, across(everything(), first))) ==
+        [B..., :g_first, :a_first, :b_first, :s_first]
+    # no column picked: the table stays as it is
+    r = mutate(ta, across(of_type(Bool), cumsum))
+    @test same_table(r, ta)
+    r = mutate(ta, across(startswith("zz"), cumsum), c = :a)
+    @test same_table(r, mutate(ta, c = :a))
+    # across before the named specs, which can read its results
+    r = mutate(ta, across([:a, :b], each(sqrt); names = "r_{col}"),
+               z = [:r_a, :r_b] => (a, b) -> a .+ b)
+    @test r.z == [4.0, 6.0, 8.0] && names(r) == [B..., :r_a, :r_b, :z]
+    # even when it is written after them
+    r = mutate(ta, z = :a => cumsum, across(everything(), first; names = "{col}_f"))
+    @test names(r) == [B..., :g_f, :a_f, :b_f, :s_f, :z]
+    # a later across sees an earlier across, not a named spec
+    r = mutate(ta, across(:a, each(sqrt)),
+               across(startswith("a"), cumsum; names = "c_{col}"))
+    @test names(r) == [B..., :a_sqrt, :c_a, :c_a_sqrt]
+    @test names(mutate(ta, across(startswith("z"), cumsum), z = :a => cumsum)) ==
+        [B..., :z]
+    # a result replaces the column in its place
+    r = mutate(ta, across(:a, cumsum; names = "b"))
+    @test names(r) == B && r.b == [1.0, 5.0, 14.0]
+    # results are plain vectors of one type; scalars repeat
+    r = mutate(ta, across(:a, first; names = "f"), across(:a, x -> missing; names = "m"))
+    @test r.f == [1.0, 1.0, 1.0] && eltype(r.f) == Float64 && eltype(r.m) == Missing
+    check_concrete_eltypes(mutate(ta, across(of_type(Real), [cumsum, first])))
+    # forms agree; the input is unchanged
+    check_forms_agree(mutate, ta, across(of_type(Real), each(sqrt)))
+    check_forms_agree(mutate, ta, across(:a, cumsum), c = :b)
+    check_input_unchanged(t -> mutate(t, across(of_type(Real), cumsum)), ta)
+    # a table with no rows or no columns, other tables
+    z = Table(; a = Float64[], b = Int[])
+    r = mutate(z, across(everything(), cumsum))
+    @test nrow(r) == 0 && names(r) == [:a, :b, :a_cumsum, :b_cumsum]
+    @test eltype(r.b_cumsum) == Int
+    @test names(mutate(Table(), across(everything(), cumsum))) == Symbol[]
+    @test names(mutate((a = [1, 2],), across(:a, cumsum))) == [:a, :a_cumsum]
+    @test mutate([(a = 1,), (a = 2,)], across(:a, cumsum)).a_cumsum == [1, 3]
+    u = Table(; var"unit price" = [1, 2], 名前 = [3, 4])
+    r = mutate(u, across(everything(), cumsum))
+    @test names(r) == [Symbol("unit price"), :名前, Symbol("unit price_cumsum"),
+                       :名前_cumsum]
+    @test names(mutate(u, across(everything(), cumsum; names = "{col}!"))) ==
+        [Symbol("unit price"), :名前, Symbol("unit price!"), :名前!]
+    # errors
+    @test msg(() -> mutate(ta, across(:zz, cumsum))) ==
+        "mutate: column not found. Got :zz. Available columns: :g, :a, :b, :s."
+    @test msg(() -> mutate(ta, across(:a, x -> x))) ==
+        "mutate: a lambda or a function that holds values has no name. " *
+        "Got names = \"{col}_{fn}\". " *
+        "Name it in a NamedTuple such as (up = x -> x + 1,), or leave {fn} out of names."
+    @test msg(() -> mutate(ta, across(:a, each(x -> x)))) ==
+        "mutate: a lambda or a function that holds values has no name. " *
+        "Got names = \"{col}_{fn}\". " *
+        "Name it in a NamedTuple such as (up = x -> x + 1,), or leave {fn} out of names."
+    @test msg(() -> mutate(ta, across(:a, cumsum; names = "{foo}"))) ==
+        "mutate: the names template has an unknown part. Got {foo}. " *
+        "Use {col} for the column and {fn} for the function."
+    r = mutate(ta, across(:a, cumsum; names = "{col"))
+    @test names(r) == [B..., Symbol("{col")]
+    @test msg(() -> mutate(ta, across([:a, :b], cumsum; names = "same"))) ==
+        "mutate: across makes two results with one name. Got :same. " *
+        "Change names so that each column and function gets its own name, " *
+        "for example \"{col}_{fn}\"."
+    @test msg(() -> mutate(ta, across(:a, [cumsum, cumsum]))) ==
+        "mutate: across makes two results with one name. Got :a_cumsum. " *
+        "Change names so that each column and function gets its own name, " *
+        "for example \"{col}_{fn}\"."
+    @test msg(() -> mutate(ta, across(:a, cumsum; names = ""))) ==
+        "mutate: a result name is empty. Got names = \"\". Write names = \"{col}_{fn}\"."
+    @test msg(() -> mutate(ta, y = across(:a, cumsum))) ==
+        "mutate: across makes its own names. Got y = across(…). " *
+        "Write across(cols, fns) without a name; names = \"{col}_{fn}\" sets the names."
+    @test msg(() -> mutate(ta, across(:a, x -> [1, 2]; names = "k"))) ==
+        "mutate: a column has the wrong length. Got k has 2 rows, the table has 3. " *
+        "Return a single value (repeated for every row) or exactly 3 values."
+end
+
+@testset "across on a grouped table" begin
+    gt = group_by(ta, :g)
+    r = mutate(gt, across(of_type(Real), cumsum))
+    @test r isa GroupedTable
+    @test r.a_cumsum == [1.0, 5.0, 9.0] && r.b_cumsum == [9.0, 25.0, 25.0]
+    @test names(r) == [B..., :a_cumsum, :b_cumsum]
+    # a picker leaves out the group columns
+    @test names(mutate(gt, across(everything(), first))) ==
+        [B..., :a_first, :b_first, :s_first]
+    r = mutate(gt, across(except(:s), first))
+    @test names(r) == [B..., :a_first, :b_first]
+    @test names(mutate(gt, across(startswith("g"), first))) == B
+    @test names(mutate(gt, across(of_type(String), first))) == [B..., :s_first]
+    # a name you give is picked
+    @test names(mutate(gt, across(:g, first))) == [B..., :g_first]
+    @test mutate(gt, across(:g, first)).g_first == ["a", "a", "b"]
+    @test msg(() -> mutate(gt, across(:g, first; names = "{col}"))) ==
+        "mutate: a group column cannot be changed. Got :g. Changing it would move rows " *
+        "between groups; call ungroup first, and group_by again afterwards."
+    @test msg(() -> mutate(gt, across(:a, first; names = "g"))) ==
+        "mutate: a group column cannot be changed. Got :g. Changing it would move rows " *
+        "between groups; call ungroup first, and group_by again afterwards."
+    # helpers per group
+    r = mutate(gt, across(:a, (prev = lag, rank = min_rank, k = x -> ntile(x, 2))))
+    @test isequal(r.a_prev, [missing, 1.0, missing]) && r.a_rank == [1, 2, 1]
+    @test r.a_k == [1, 2, 1]
+    # no groups, no rows
+    z = group_by(Table(; g = String[], a = Float64[]), :g)
+    r = mutate(z, across(everything(), cumsum))
+    @test r isa GroupedTable && names(r) == [:g, :a, :a_cumsum]
+    @test mutate(z, across(:g, length)) isa GroupedTable
+    # forms and shared checks
+    check_forms_agree(mutate, gt, across(of_type(Real), cumsum))
+    check_grouped_input_unchanged(g -> mutate(g, across(of_type(Real), cumsum)), gt)
+    check_concrete_eltypes(mutate(gt, across(of_type(Real), [cumsum, lag])))
+    # the result is grouped like the input
+    @test getfield(mutate(gt, across(:a, cumsum)), :keys) == [:g]
+end
+
+@testset "across where" begin
+    @test msg(() -> where(ta, across(:a, sum))) ==
+        "where: across is not available in a condition. " *
+        "Got across(:a, sum; names = \"{col}_{fn}\"). Write one condition on all the " *
+        "columns yourself, such as where(t, [:a, :b] => (a, b) -> (a .> 0) .& (b .> 0))."
+    @test msg(() -> where(across(:a, sum))) == msg(() -> where(ta, across(:a, sum)))
+end
+
+
+@testset "mutate combines mixed numbers" begin
+    t = Table(; a = [1, 2])
+    r = mutate(t; x = :a => (a -> Any[1, 2.5]))
+    @test r.x == [1.0, 2.5] && eltype(r.x) == Float64
+    gt = group_by(Table(; g = [1, 2], a = [1, 2]), :g)
+    r = mutate(gt; x = :a => (a -> a[1] == 1 ? [1] : [2.5]))
+    @test r.x == [1.0, 2.5] && eltype(r.x) == Float64
+    @test msg(() -> mutate(t; x = :a => (a -> Any[1, "a"]))) ==
+        "mutate: a column mixes element types. Got x holds Int64 and String. " *
+        "Give the column one element type, for example by converting the values."
+    @test msg(() -> mutate(t; x = :a => (a -> Any[1, true]))) ==
+        "mutate: a column mixes element types. Got x holds Int64 and Bool. " *
+        "Give the column one element type, for example by converting the values."
+    @test msg(() -> mutate(gt; x = :a => (a -> a[1] == 1 ? [1] : ["s"]))) ==
+        "mutate: a column mixes element types. Got x holds Int64 in group g = 1 " *
+        "and String in group g = 2. " *
+        "Give the column one element type, for example by converting the values."
+end
+
+@testset "across in summarize" begin
+    gt = group_by(ta, :g)
+    r = summarize(gt, across([:a, :b], sum))
+    @test r isa Table && names(r) == [:g, :a_sum, :b_sum]
+    @test r.g == ["a", "b"] && r.a_sum == [5.0, 9.0] && r.b_sum == [25.0, 25.0]
+    r = summarize(gt, across(of_type(Real), (lo = minimum, hi = maximum)))
+    @test names(r) == [:g, :a_lo, :a_hi, :b_lo, :b_hi]
+    @test r.a_hi == [4.0, 9.0] && r.b_lo == [9.0, 25.0]
+    r = summarize(gt, across(everything(), first), n = t -> nrow(t))
+    @test names(r) == [:g, :a_first, :b_first, :s_first, :n] && r.s_first == ["x", "z"]
+    r = summarize(gt, across([:a, :b], [sum, length]; names = "{fn}_{col}"))
+    @test names(r) == [:g, :sum_a, :length_a, :sum_b, :length_b] && r.length_a == [2, 1]
+    @test names(summarize(gt, across(:a, sum; names = "total"))) == [:g, :total]
+    # ungrouped: one row
+    r = summarize(ta, across(of_type(Real), [sum, maximum]))
+    @test nrow(r) == 1 && names(r) == [:a_sum, :a_maximum, :b_sum, :b_maximum]
+    # across reads the table, not earlier results
+    r = summarize(ta, a = :a => sum, across(:a, sum; names = "again"))
+    @test names(r) == [:again, :a] && r.again == [14.0] && r.a == [14.0]
+    # a group column that is named is picked as any column
+    @test summarize(gt, across(:g, first)).g_first == ["a", "b"]
+    @test msg(() -> summarize(gt, across(:g, first; names = "{col}"))) ==
+        "summarize: a result column has the name of a group column. Got :g. " *
+        "Give the result another name, for example total = ..., or call ungroup first."
+    # a function that gives more than one value
+    @test msg(() -> summarize(gt, across(:a, cumsum))) ==
+        "summarize: a result must be a single value per group. " *
+        "Got a_cumsum gave a vector " *
+        "of 2 values in group g = \"a\". Reduce it, for example with sum or first, " *
+        "or use mutate to keep one value per row."
+    # nothing picked
+    @test msg(() -> summarize(ta, across(of_type(Bool), sum))) ==
+        "summarize: no summaries. Got an across that picks no column. " *
+        "Write name = :col => f, for example summarize(t; total = :x => sum). " *
+        "Check the picker of across."
+    @test summarize(ta, across(of_type(Bool), sum), n = t -> nrow(t)).n == [3]
+    @test msg(() -> summarize(ta, across(:a, sum; names = "k"), k = 1)) ==
+        "summarize: two results have one name. Got :k. " *
+        "Give each result its own name; across names are set with names = \"…\"."
+    @test msg(() -> summarize(ta, across([:a, :b], sum; names = "k"))) ==
+        "summarize: across makes two results with one name. Got :k. " *
+        "Change names so that each column and function gets its own name, " *
+        "for example \"{col}_{fn}\"."
+    @test msg(() -> summarize(ta, across(:a, x -> 1))) ==
+        "summarize: a lambda or a function that holds values has no name. " *
+        "Got names = \"{col}_{fn}\". " *
+        "Name it in a NamedTuple such as (up = x -> x + 1,), or leave {fn} out of names."
+    @test msg(() -> summarize(ta, across(:zz, sum))) ==
+        "summarize: column not found. Got :zz. Available columns: :g, :a, :b, :s."
+    @test summarize(ta, across(:a, x -> 1; names = "one")).one == [1]
+    # no rows
+    z = Table(; a = Float64[], b = Int[])
+    @test summarize(z, across(everything(), length)).a_length == [0]
+    zg = group_by(Table(; g = Int[], a = Float64[]), :g)
+    r = summarize(zg, across(:a, sum))
+    @test nrow(r) == 0 && names(r) == [:g, :a_sum]
+    # fast paths still apply: the same as the named form
+    big = Table(; g = repeat(1:7, 30), x = collect(1:210), y = repeat([1.5, 2.5], 105))
+    gb = group_by(big, :g)
+    @test same_table(summarize(gb, across([:x, :y], [sum, maximum])),
+                     summarize(gb, x_sum = :x => sum, x_maximum = :x => maximum,
+                               y_sum = :y => sum, y_maximum = :y => maximum))
+    # forms and shared checks
+    check_forms_agree(summarize, gt, across(of_type(Real), sum))
+    check_forms_agree(summarize, ta, across(of_type(Real), sum), n = t -> nrow(t))
+    check_grouped_input_unchanged(g -> summarize(g, across(of_type(Real), sum)), gt)
+    check_concrete_eltypes(summarize(gt, across(of_type(Real), [sum, maximum])))
+    check_input_unchanged(t -> summarize(t, across(of_type(Real), sum)), ta)
+end
+
+@testset "across in macros" begin
+    gt = group_by(ta, :g)
+    y = @check_macro(mutate(ta, across([:a, :b], each(sqrt))),
+                     @mutate(ta, across([a, b], each(sqrt))))
+    @test names(y) == [B..., :a_sqrt, :b_sqrt]
+    y = @check_macro(mutate(ta, across(of_type(Real), cumsum; names = "c_{col}")),
+                     @mutate(ta, across(of_type(Real), cumsum; names = "c_{col}")))
+    @test names(y) == [B..., :c_a, :c_b]
+    @check_macro(mutate(ta, across(:a, cumsum), z = :b => cumsum),
+                 @mutate(ta, across(a, cumsum), z = cumsum(b)))
+    @check_macro(mutate(ta, across(except(:g), first)), @mutate(ta, across(-g, first)))
+    @check_macro(mutate(ta, across([:a, :b], cumsum)),
+                 @mutate(ta, across([:a, :b], cumsum)))
+    @check_macro(mutate(ta, across(startswith("a"), cumsum)),
+                 @mutate(ta, across(startswith("a"), cumsum)))
+    @check_macro(summarize(gt, across(of_type(Real), sum)),
+                 @summarize(gt, across(of_type(Real), sum)))
+    @check_macro(summarize(gt, across(everything(), first), n = t -> nrow(t)),
+                 @summarize(gt, across(everything(), first), n = n()))
+    @check_macro(summarize(ta, across(:a, (lo = minimum, hi = maximum))),
+                 @summarize(ta, across(a, (lo = minimum, hi = maximum))))
+    # a later specification can read the results of across
+    y = @mutate(ta, across([a, b], each(sqrt); names = "r_{col}"), z = r_a + r_b)
+    @test y.z == [4.0, 6.0, 8.0]
+    y = @mutate(ta, across([a, b], each(sqrt); names = "r_{col}"), z = :r_a)
+    @test y.z == [1.0, 2.0, 3.0]
+    y = @mutate(gt, across(of_type(Real), cumsum; names = "c_{col}"), d = c_a * 2)
+    @test y.d == [2.0, 10.0, 18.0]
+    # variables in the picker and in fns
+    cols = [:a, :b]
+    f = each(abs)
+    @test names(@mutate(ta, across(cols, f))) == [B..., :a_abs, :b_abs]
+    @test names(@mutate(ta, across($cols, $f))) == [B..., :a_abs, :b_abs]
+    pred = startswith("b")
+    @test names(@mutate(ta, across($pred, cumsum))) == [B..., :b_cumsum]
+    tpl = "{col}_k"
+    @test names(@mutate(ta, across(a, cumsum; names = tpl))) == [B..., :a_k]
+    @test names(@mutate(ta, across(a, cumsum; names = $tpl))) == [B..., :a_k]
+    # fns are plain Julia: a column named sum is not read
+    ts = Table(; sum = [1, 2], a = [1, 2])
+    @test @summarize(ts, across(a, sum)).a_sum == [3]
+    # TableOps.across is also recognised; the pipe form works
+    @test names(@mutate(ta, TableOps.across(a, cumsum))) == [B..., :a_cumsum]
+    @test names(ta |> @mutate(across(a, cumsum))) == [B..., :a_cumsum]
+    @test names(gt |> @summarize(across(a, sum))) == [:g, :a_sum]
+    # errors
+    @test msg(() -> macroexpand(@__MODULE__, :(@mutate(ta, z = a, across(b, cumsum))))) ==
+        "@mutate: across must come before the named specifications. " *
+        "Got across(b, cumsum). Move it first; it picks columns before they run. " *
+        "To pick the columns they make, call @mutate again."
+    @test msg(() -> macroexpand(@__MODULE__, :(@where(ta, across(a, cumsum))))) ==
+        "@where: across is not available in a condition. Got across(…). " *
+        "Write the conditions on the columns yourself."
+    @test msg(() -> macroexpand(@__MODULE__, :(@mutate(ta, across(a))))) ==
+        "@mutate: across takes the columns and the functions. Got across(a). " *
+        "Write across(cols, fns) or across(cols, fns; names = \"{col}_{fn}\")."
+    @test msg(() -> macroexpand(@__MODULE__, :(@mutate(ta, across(a, cumsum; foo = 1))))) ==
+        "@mutate: across has no keyword foo. Got across(a, cumsum; foo = 1). " *
+        "The only keyword is names, for example names = \"{col}_{fn}\"."
+    @test msg(() -> @mutate(ta, y = across(a, cumsum))) ==
+        "mutate: across makes its own names. Got y = across(…). " *
+        "Write across(cols, fns) without a name; names = \"{col}_{fn}\" sets the names."
+    @test msg(() -> @mutate(ta, across(zz, cumsum))) ==
+        "mutate: a name is neither a column nor a variable. Got :zz. " *
+        "Available columns: :g, :a, :b, :s. To use a variable, define it before this call."
+end
+
+@testset "across reads the columns as they were before it" begin
+    t = Table(; a = [1.0, 4.0, 9.0])
+    r = mutate(t, across(:a, (a = cumsum, k = sum); names = "{fn}"))
+    @test r.a == [1.0, 5.0, 14.0] && r.k == [14.0, 14.0, 14.0]
+    r = mutate(t, across(:a, (a = cumsum, b = x -> x .* 2); names = "{fn}"))
+    @test r.b == [2.0, 8.0, 18.0]
+    gt = group_by(Table(; g = [1, 1, 2], a = [1.0, 4.0, 9.0]), :g)
+    r = mutate(gt, across(:a, (a = cumsum, k = sum); names = "{fn}"))
+    @test r.a == [1.0, 5.0, 9.0] && r.k == [5.0, 5.0, 9.0]
+    # a later across and named specs still see the results
+    r = mutate(t, across(:a, (a = cumsum,); names = "{fn}"),
+               across(:a, (k = sum,); names = "{fn}"))
+    @test r.k == [20.0, 20.0, 20.0]
+end
+
+@testset "across cannot change a group column, also with no groups" begin
+    z = group_by(Table(; g = Int[], a = Float64[]), :g)
+    @test msg(() -> mutate(z, across(:a, cumsum; names = "g"))) ==
+        "mutate: a group column cannot be changed. Got :g. Changing it would move rows " *
+        "between groups; call ungroup first, and group_by again afterwards."
+end
+
+@testset "across in macros, review" begin
+    t = Table(; a = [1.0, 4.0, 9.0])
+    z_a_cumsum = 100.0
+    y = @mutate(t, across(a, cumsum), across(startswith("a"), each(abs); names = "z_{col}"),
+                w = z_a_cumsum)
+    @test y.w == [1.0, 5.0, 14.0]
+    y = @mutate(t, across(a, cumsum), across(startswith("a"), each(abs);
+                names = "z_{col}"), w = z_a_cumsum + 1)
+    @test y.w == [2.0, 6.0, 15.0]
+    gt = group_by(Table(; g = [1, 1, 2], a = [1.0, 4.0, 9.0]), :g)
+    y = @mutate(gt, across(a, cumsum), w = a_cumsum * 2)
+    @test y isa GroupedTable && y.w == [2.0, 10.0, 18.0]
+    @test (t |> @mutate(across(a, cumsum), w = a_cumsum)).w == [1.0, 5.0, 14.0]
+    @test names(@mutate(t, across(a, cumsum), across(a_cumsum, cumsum))) ==
+        [:a, :a_cumsum, :a_cumsum_cumsum]
+    # summarize: a name across makes is no variable
+    a_sum = 7.0
+    @test msg(() -> @summarize(t, across(a, sum), z = a_sum + 1)) ==
+        "@summarize: a specification reads a name that across makes. Got a_sum. " *
+        "Specifications are independent, so a bare name cannot read what across " *
+        "makes. Write \$a_sum for the variable a_sum, or compute the value again."
+    @test @summarize(t, across(a, sum), z = $a_sum + 1).z == [8.0]
+    @test msg(() -> @summarize(t, across(a, sum), z = a_sum)) ==
+        "@summarize: a specification reads a name that across makes. Got a_sum. " *
+        "Specifications are independent, so a bare name cannot read what across " *
+        "makes. Write \$a_sum for the variable a_sum, or compute the value again."
+    @test @summarize(t, across(a, sum), z = n()).z == [3]
+    # an across after a named spec reorders the result: an error
+    late = :(@summarize(t, z = sum(a), across(a, sum)))
+    @test msg(() -> macroexpand(@__MODULE__, late)) ==
+        "@summarize: across must come before the named specifications. " *
+        "Got across(a, sum). Move it first, so that the results keep the written order."
+end
+
+@testset "function labels" begin
+    @test TableOps._label(cumsum) == "cumsum"
+    @test TableOps._label(+) == "+"
+    @test TableOps._label(sum) == "sum"
+    @test TableOps._label(each(sqrt)) == "sqrt"
+    for f in (cumsum ∘ identity, Base.Fix2(+, 1), Returns(1), x -> x)
+        @test TableOps._label(f) === nothing
+    end
+    t = Table(; a = [1.0, 2.0])
+    @test msg(() -> mutate(t, across(:a, cumsum ∘ identity))) ==
+        "mutate: a lambda or a function that holds values has no name. " *
+        "Got names = \"{col}_{fn}\". " *
+        "Name it in a NamedTuple such as (up = x -> x + 1,), or leave {fn} out of names."
+    fns = (c = cumsum ∘ identity, p = Base.Fix2(getindex, 1))
+    @test names(mutate(t, across(:a, fns))) ==
+        [:a, :a_c, :a_p]
+    @test names(mutate(t, across(:a, Returns(1); names = "one"))) == [:a, :one]
+end
+
+@testset "across refuses whole-column tests and in-place functions" begin
+    t = Table(; a = [3.0, missing, 1.0], b = [0, 0, 0])
+    whole = "across: ismissing tests a whole column, not each value. Got ismissing. " *
+        "Write each(ismissing) to test each value."
+    @test msg(() -> mutate(t, across([:a, :b], ismissing))) == whole
+    @test msg(() -> @mutate(t, across([a, b], ismissing))) == whole
+    @test msg(() -> summarize(t, across(:a, ismissing))) == whole
+    @test msg(() -> @summarize(t, across(a, ismissing))) == whole
+    @test msg(() -> mutate(t, across(:a, [sum, ismissing]))) == whole
+    @test msg(() -> mutate(t, across(:a, (n = length, m = ismissing)))) == whole
+    @test mutate(t, across(:a, each(ismissing))).a_ismissing == [false, true, false]
+    @test @mutate(t, across(a, each(ismissing))).a_ismissing == [false, true, false]
+    @test summarize(t, across(:b, [sum, maximum])).b_sum == [0]
+    @test TableOps._checkfn(max) === nothing && TableOps._checkfn(sum) === nothing
+    u = Table(; a = [3, 1, 2])
+    bang = "across: sort! changes its argument, the input table would change. " *
+        "Got sort!. Write sort or a function that returns a new vector."
+    @test msg(() -> mutate(u, across(:a, sort!; names = "s"))) == bang
+    @test msg(() -> @mutate(u, across(a, sort!; names = "s"))) == bang
+    @test msg(() -> summarize(u, across(:a, sort!; names = "s"))) == bang
+    @test msg(() -> mutate(u, across(:a, [cumsum, sort!]))) == bang
+    @test getfield(u, :columns)[1] == [3, 1, 2]
+    @test mutate(u, across(:a, sort; names = "s")).s == [1, 2, 3]
+end

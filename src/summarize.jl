@@ -87,7 +87,8 @@ smallest signed type that holds both; `UInt128` with a signed type is an error, 
 float is also present), floats to the wider float, and integers with floats to a float of
 at least `Float64`. An integer that `Float64` cannot hold exactly (some beyond 2^53) is
 an error, and any other mixture of types is an error that names two groups.
-Specifications are independent: one cannot read the result of another.
+Specifications are independent: one cannot read the result of another. [`across`](@ref)
+needs no name and makes one column for each picked column and function.
 
 The result starts with the group columns, taken from the first row of each group and
 keeping the element type of the table, followed by the specifications, in the order
@@ -146,8 +147,19 @@ end
 
 const summarise = summarize
 
-_nosummaries() = _argerror(:summarize, "no summaries", Text("no specifications"),
-    "Write name = :col => f, for example summarize(t; total = :x => sum).")
+_nosummaries(viaacross::Bool = false) = _argerror(:summarize, "no summaries",
+    Text(viaacross ? "an across that picks no column" : "no specifications"),
+    "Write name = :col => f, for example summarize(t; total = :x => sum)." *
+    (viaacross ? " Check the picker of across." : ""))
+
+function _nodupnames(specs::Vector{ColSpec})
+    seen = Set{Symbol}()
+    for s in specs
+        s.name in seen && _argerror(:summarize, "two results have one name", s.name,
+            "Give each result its own name; across names are set with names = \"…\".")
+        push!(seen, s.name)
+    end
+end
 
 # One group of all rows, also when there are none.
 _wholeindex(n::Int)::GroupIndex = GroupIndex(ones(Int, n), 1)
@@ -294,6 +306,12 @@ function _summarize(t::AbstractTable, specs::Vector{ColSpec})::Table
     gt = t isa GroupedTable ? t : nothing
     base = gt === nothing ? t : getfield(gt, :parent)
     keys = gt === nothing ? Symbol[] : getfield(gt, :keys)
+    if any(s -> s.f isa Across, specs)
+        specs = reduce(vcat, (_unpack(s, base, :summarize, keys) for s in specs);
+                       init = ColSpec[])
+        isempty(specs) && _nosummaries(true)
+        _nodupnames(specs)
+    end
     gi = gt === nothing ? _wholeindex(nrow(base)) : getfield(gt, :index)
     for s in specs
         s.name in keys && _argerror(:summarize,

@@ -1,7 +1,8 @@
 # Helpers
 
 Functions of whole columns for `mutate`, `where` and `summarize`. On a grouped table each
-runs once per group. See the [Design](design.md) for the rules.
+runs once per group. See [`across`](@ref) for applying them to many columns, and the
+[Design](design.md) for the rules.
 
 ```@docs
 lag

@@ -212,6 +212,26 @@ A function always receives **whole columns**:
 `where(t, :revenue => each(>(100)))`, `mutate(t, r = :revenue => each(round))`
 *(own choice)*.
 
+`across(cols, fns; names = "{col}_{fn}")` stands among the specifications of `mutate` and
+`summarize`, without a name, and makes one spec `name = col => f` for each column that
+`cols` picks and each function in `fns` (a function, `each(f)`, a vector of functions, or a
+`NamedTuple`; a function gets a whole column, as everywhere). In `names`, `{col}` is the
+column and `{fn}` the function's name or its key in the `NamedTuple`; a lambda or a
+function that holds values (`Base.Fix2(+, 1)`, `f ∘ g`, `Returns(1)`) has no name, so
+`{fn}` needs a `NamedTuple`. It is expanded when the verb runs: in `mutate`, every
+`across` runs before the named specs (the function form cannot know the order of writing)
+and every function of one `across` reads the columns as they were before that `across`
+(none reads another's result); a later `across` and the named specs see its results. In
+`summarize` it sees the table's columns. A picker (not a name) leaves out the group
+columns. Two results with one name are an error (in `mutate` a name that an earlier spec
+made is replaced, as for any spec); a picker that picks nothing adds nothing, and a
+`summarize` left with no result is an error. Each function gets a whole column, so a
+function that tests one value (`ismissing`, `iszero`, the whole-column list of the macros)
+or that changes its argument (a name ending in `!`) is an error: write `each(ismissing)`
+or `sort`. `across(cols)` without functions, `across` in `where` and `across` with a
+name are errors *(own choice; dplyr's `across` is sequential, replaces a column by default
+and has `if_all`/`if_any`)*.
+
 Column names may be `Symbol`s or `String`s in pickers and on the left of a
 `=>`. On the right of `name =`, only a `Symbol` names a column: a `String` there
 is a constant (`mutate(t, region = "EU")`). A vector whose length is neither 1
@@ -395,6 +415,14 @@ bind_rows(ts...; id = nothing)           bind_cols(ts...)
   expression; any other expression is Julia in the user's scope. Keyword values
   (`n`, `by_group`, `sort`, `keep_all`, `with_ties`, `rng`, `replace`, `name`)
   are always Julia values, never column names.
+- `across(cols, fns, names = …)` is a specification of `@mutate` and `@summarize` without a
+  name. `cols` is a picker, so a bare name is a column; `fns` and `names` are plain Julia
+  values, never rewritten (`$x` is allowed), and a function gets whole columns. In
+  `@mutate` a later specification sees the columns it makes. In both macros an `across`
+  written after a named specification is an error, because it would run first (`@mutate`)
+  or reorder the result columns (`@summarize`) *(own choice)*. In `@summarize` a bare name
+  that an `across` makes, while a variable of that name exists, is an error: write `$a`
+  for the variable, or compute the value again.
 - In `@mutate`, a later specification sees the columns made by the earlier ones;
   `@summarize` specifications are independent, so a bare name that is the name of an
   earlier specification there is an error (write `:a` for the column or `$a` for the

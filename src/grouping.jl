@@ -522,22 +522,27 @@ function _mutparts(s::ColSpec, st::Table, gt::GroupedTable)::Vector{Vector}
     parts
 end
 
+_nokeychange(name::Symbol, keys::Vector{Symbol}) = name in keys && _argerror(:mutate,
+    "a group column cannot be changed", name,
+    "Changing it would move rows between groups; call ungroup first, " *
+    "and group_by again afterwards.")
+
 function _mutate(gt::GroupedTable, specs::Vector{ColSpec})::GroupedTable
     keys = getfield(gt, :keys)
-    for s in specs
-        s.name in keys && _argerror(:mutate, "a group column cannot be changed", s.name,
-            "Changing it would move rows between groups; call ungroup first, " *
-            "and group_by again afterwards.")
-    end
+    foreach(s -> _nokeychange(s.name, keys), specs)
     gi = getfield(gt, :index)
     t = getfield(gt, :parent)
     # No groups means no rows: use the plain path.
-    gi.ngroups == 0 && return _rewrap(gt, _mutate(t, specs), keys)
+    gi.ngroups == 0 && return _rewrap(gt, _mutate(t, specs, keys), keys)
     back = invperm(gi.perm)
-    for s in specs
-        st = _gsorted(t, gi, _needed(s, t))
-        v = _unify(:mutate, s.name, _mutparts(s, st, gt), gt)
-        t = _setcolumn(t, s.name, _gather(v, back))
+    for s0 in specs
+        t0 = t
+        for s in _unpack(s0, t0, :mutate, keys)
+            _nokeychange(s.name, keys)
+            st = _gsorted(t0, gi, _needed(s, t0))
+            v = _unify(:mutate, s.name, _mutparts(s, st, gt), gt)
+            t = _setcolumn(t, s.name, _gather(v, back))
+        end
     end
     _rewrap(gt, t, keys)
 end

@@ -298,7 +298,9 @@ holds (plus `missing`), or `Vector{Missing}` when it holds no value other than
 or other `Base.Iterators` iterator is an error, not a constant: write `name = [x]` to
 put one in every row. `nothing` is an error too;
 use `missing` for an absent value. Unchanged columns are shared with `t`.
-A specification without a name, such as `mutate(t, :a => sum)`, is an error.
+A specification without a name, such as `mutate(t, :a => sum)`, is an error. The exception
+is [`across`](@ref), which needs no name and makes several columns; it runs before the
+named specifications.
 A table with no columns has no rows. The second form returns a function of
 a table, for use with `|>`.
 
@@ -372,12 +374,17 @@ function mutate(; kw...)
     t -> _mutate(_table(t, :mutate), specs)
 end
 
-function _mutate(t::Table, specs::Vector{ColSpec})::Table
-    for s in specs
-        cols = getfield(t, :columns)
-        v = _finish(:mutate, s.name, _run(s, t, :mutate), nrow(t), isempty(cols))
-        any(c -> c === v || Base.mightalias(c, v), cols) && (v = copy(v))
-        t = _setcolumn(t, s.name, v)
+function _mutate(t::Table, specs::Vector{ColSpec},
+                 skip::Vector{Symbol} = Symbol[])::Table
+    for s0 in specs
+        t0 = t
+        for s in _unpack(s0, t0, :mutate, skip)
+            _nokeychange(s.name, skip)
+            cols = getfield(t, :columns)
+            v = _finish(:mutate, s.name, _run(s, t0, :mutate), nrow(t), isempty(cols))
+            any(c -> c === v || Base.mightalias(c, v), cols) && (v = copy(v))
+            t = _setcolumn(t, s.name, v)
+        end
     end
     t
 end

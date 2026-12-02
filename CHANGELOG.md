@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (three-valued, as SQL) and `case_when(cond => value, …; default = missing)`. On a grouped
   table they run once per group, so a `lag` starts again in each group.
 - `window_function(f)`: `true` for the window helpers; add a method for your own helper.
+- `across(cols, fns; names = "{col}_{fn}")` in `mutate`, `summarize`, `@mutate` and
+  `@summarize`: one result for each picked column and function, `fns` a function, a vector
+  or a `NamedTuple`; pickers leave out the group columns; it runs before the named
+  specifications; `names` with `{col}` and `{fn}`; two results with one name, a function
+  that tests one value (`ismissing`; write `each(ismissing)`) and a function ending in `!`
+  are errors.
 - Macros with bare column names: `@select`, `@rename`, `@relocate`, `@pull`
   (`@select(dt, store, revenue)` or `dt |> @select(store, revenue)`).
 - Macros `@mutate` and `@where` with bare column names (`@where(dt, revenue > 100)`).

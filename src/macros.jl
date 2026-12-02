@@ -840,6 +840,7 @@ _known(t::Tuple) = filter(x -> !(x isa _Undef), t)
 function _specexpr(verb::Symbol, e)
     verb === :where && e isa Bool && return Expr(:call, GlobalRef(Base, :Returns), e)
     (e isa Expr || e isa Symbol || e isa QuoteNode) || return e
+    _acrosscall(e) && return _acrossexpr(verb, e)
     Meta.isexpr(e, :->) && return e
     Meta.isexpr(e, :call, 3) && e.args[1] === :(=>) &&
         return _later(GlobalRef(Base, :Pair), _pickexpr(verb, e.args[2]), e.args[3])
@@ -973,12 +974,77 @@ end
 const _TABLEFNS = Set{Symbol}([setdiff(keys(_MODES), [:pull])...,
                                :summarise, :Table, :as_table])
 
-function _tablecall(e)
-    Meta.isexpr(e, :call) || return false
+# The function name of a call, also as TableOps.name.
+function _calledname(e)
+    Meta.isexpr(e, :call) || return nothing
     f = e.args[1]
     Meta.isexpr(f, :., 2) && f.args[1] === :TableOps && f.args[2] isa QuoteNode &&
         (f = f.args[2].value)
-    f isa Symbol && f in _TABLEFNS
+    f isa Symbol ? f : nothing
+end
+
+_tablecall(e) = _calledname(e) in _TABLEFNS
+_acrosscall(e) = _calledname(e) === :across
+
+_acrossm(cols, fns, names) = across(cols, fns; names)
+
+# Else a bare name would silently read a variable.
+function _noacrossvar(args::Tuple, kwv::Tuple, t::AbstractTable)
+    gt = t isa GroupedTable ? t : nothing
+    base = gt === nothing ? t : getfield(gt, :parent)
+    skip = gt === nothing ? Symbol[] : getfield(gt, :keys)
+    made = Set{Symbol}()
+    for a in args
+        a isa Across && union!(made, (s.name for s in _across(a, base, :summarize, skip)))
+    end
+    isempty(made) || foreach(r -> _clash(r, t, made), kwv)
+end
+
+_clash(r, t, made::Set{Symbol}) = nothing
+_clash(l::_Later, t, made::Set{Symbol}) = foreach(a -> _clash(a, t, made), l.args)
+_clash(r::_NameRef, t, made::Set{Symbol}) = _clash1(r.name, r.val, false, t, made)
+_clash(m::_MSpec, t, made::Set{Symbol}) =
+    foreach((n, v, f) -> _clash1(n, v, f, t, made), m.names, m.vals, m.forced)
+
+function _clash1(n::Symbol, val, forced::Bool, t, made::Set{Symbol})
+    (forced || !(n in made) || val === _UNDEF || _hascol(t, n)) && return
+    _argerror(_macroname(:summarize), "a specification reads a name that across makes",
+        Text(string(n)), "Specifications are independent, so a bare name cannot " *
+        "read what across makes. Write \$$n for the variable $n, or compute the " *
+        "value again.")
+end
+
+# cols is a pick; the rest is plain Julia.
+function _acrossexpr(verb::Symbol, e::Expr)
+    m = _macroname(verb)
+    pos, kws = _split(verb, e.args[2:end])
+    length(pos) == 2 || _argerror(m, "across takes the columns and the functions",
+        Text(string(e)),
+        "Write across(cols, fns) or across(cols, fns; names = \"{col}_{fn}\").")
+    for (k, _) in kws
+        k === :names || _argerror(m, "across has no keyword $k", Text(string(e)),
+            "The only keyword is names, for example names = \"{col}_{fn}\".")
+    end
+    names = isempty(kws) ? "{col}_{fn}" : kws[1].second
+    plain(x) = Meta.isexpr(x, :$) ? x.args[1] : x
+    _later(_ref(:_acrossm), _pickexpr(verb, pos[1]), plain(pos[2]), plain(names))
+end
+
+# Across runs first, so it cannot follow a named spec.
+function _acrossorder(verb::Symbol, args)
+    named = false
+    for x in args
+        Meta.isexpr(x, :parameters) && continue
+        if Meta.isexpr(x, :kw) || Meta.isexpr(x, :(=))
+            named = true
+        elseif named && _acrosscall(x)
+            _argerror(_macroname(verb), "across must come before the named " *
+                "specifications", Text(string(x)), verb === :mutate ?
+                "Move it first; it picks columns before they run. " *
+                "To pick the columns they make, call @$verb again." :
+                "Move it first, so that the results keep the written order.")
+        end
+    end
 end
 
 function _expand(verb::Symbol, args)
@@ -986,13 +1052,19 @@ function _expand(verb::Symbol, args)
     pos, kws = _split(verb, args)
     named = pmode === :spec && verb !== :where
     verb === :slice && foreach(_nofn, pos)
+    verb === :where && any(_acrosscall, pos) && _argerror(_macroname(verb),
+        "across is not available in a condition", Text("across(…)"),
+        "Write the conditions on the columns yourself.")
+    verb in (:mutate, :summarize) && _acrossorder(verb, args)
     given = !isempty(pos) && !(pos[1] isa Symbol) && (Meta.isexpr(pos[1], :macrocall) ||
-        named || length(pos) > get(_PIPEARITY, verb, typemax(Int)) ||
+        named && !_acrosscall(pos[1]) ||
+        length(pos) > get(_PIPEARITY, verb, typemax(Int)) ||
         verb === :where && _tablecall(pos[1]))
     tbl = given ? popfirst!(pos) : nothing
     if named
         for (i, x) in enumerate(pos)
-            (i == 1 && x isa Symbol && !given) || _argerror(_macroname(verb),
+            _acrosscall(x) || (i == 1 && x isa Symbol && !given) || _argerror(
+                _macroname(verb),
                 "a specification needs a name", Text(string(x)),
                 "Write name = $x. If it is the table, pipe it: " *
                 "$x |> @$verb(name = ...).")
@@ -1038,7 +1110,15 @@ _plain(rs::Tuple) = !any(r -> r isa Union{_NameRef,_Later,_MSpec}, rs)
 function _mapply(f, t, pos::Tuple, kwn::Tuple, kwv::Tuple)
     verb = nameof(f)
     new = Symbol[]
+    if verb === :mutate && !isempty(pos)
+        for r in pos
+            t = f(t, _deref(r, t, verb, new))
+        end
+        isempty(kwn) && return t
+        pos = ()
+    end
     args = map(r -> _deref(r, t, verb, new), pos)
+    verb === :summarize && _noacrossvar(args, kwv, t)
     vals = Any[]
     for (k, r) in zip(kwn, kwv)
         push!(vals, _deref(r, t, verb, new))
@@ -1179,6 +1259,14 @@ comprehension, a generator or a `do` block the operators are Julia's own, workin
 one element. A specification written as `name = t -> …` or `name = [a, b] => f` is the
 function form and is used as it is. A later specification sees the columns made by the
 earlier ones. A name that is neither a column nor a variable is an error.
+
+[`across`](@ref) is written among the specifications without a name, before the named
+ones: `@mutate(t, across([a, b], cumsum), c = a_cumsum + 1)`. Its first argument picks
+columns, so a bare name is a column, `-id` is `except(:id)` and `startswith("x")`,
+`of_type(Real)` and `everything()` are written as in the function form. Its functions and
+`names` are ordinary Julia values, nothing in them is rewritten, and a function gets
+whole columns (write `each(sqrt)` for one value at a time). A later specification can read
+the columns that `across` makes; `across` written after a named specification is an error.
 
 # Examples
 ```jldoctest
@@ -1457,7 +1545,10 @@ group (the number of rows of the table when it is not grouped), without reading 
 Every result must be one value per group; see [`@mutate`](@ref) for how an expression is
 read. A specification needs a name: `@summarize(t, sum(x))` is an error, and
 `t |> @summarize(sum(x))` takes `sum(x)` as the table. Specifications are independent: a
-name of an earlier specification is an error; write `:a` or `\$a`.
+name of an earlier specification is an error; write `:a` or `\$a`. [`across`](@ref) is
+written among the specifications without a name, before the named ones, and is read as
+under [`@mutate`](@ref). A bare name that it makes is an error: write `\$a` for the
+variable.
 
 # Examples
 ```jldoctest
