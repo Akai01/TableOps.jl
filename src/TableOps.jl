@@ -20,6 +20,7 @@ export GroupedTable, group_by, ungroup
 export summarize, summarise, grouped_reduce, n_distinct, tally
 export lag, lead, row_number, min_rank, dense_rank, percent_rank, cume_dist, ntile
 export between, case_when, window_function, across
+export PanelTable, panel_id, panel_time, nseries, series_ids
 
 include("errors.jl")
 include("table.jl")
@@ -31,6 +32,7 @@ include("rows.jl")
 include("grouping.jl")
 include("summarize.jl")
 include("helpers.jl")
+include("panel.jl")
 include("macros.jl")
 
 end

@@ -199,6 +199,11 @@ and `hash` compare the keys, the group of every row (so the order of the groups)
 the parent; `==` also follows the parent's `==` and can return `missing`. A grouped
 table is never equal to a plain `Table`.
 
+`group_by` of a [`PanelTable`](@ref) gives a grouped panel: its parent is the panel, and
+`select`, `rename`, `relocate`, `mutate`, `where`, `distinct` and the `slice*` verbs keep
+it. `arrange` is an error, `summarize` gives a new `PanelTable` and `as_table` gives the
+`Table`.
+
 # Examples
 ```jldoctest
 julia> using TableOps
@@ -300,7 +305,8 @@ _group_by(gt::GroupedTable, picks::Tuple, sort::Bool, verb::Symbol = :group_by) 
     ungroup()
 
 The parent table of the grouped table `gt`. A table that is not grouped is returned as
-a `Table`, so generic code can call `ungroup` without checking. `ungroup()` is the
+it is (a `Table` or a `PanelTable`; any other table becomes a `Table`), so generic code
+can call `ungroup` without checking. `ungroup()` is the
 pipe form: `gt |> ungroup` works too.
 
 # Examples
@@ -321,7 +327,7 @@ ungroup(x) = _table(x, :ungroup)
 ungroup() = ungroup
 
 # Index and keys are shared: nothing mutates them.
-_rewrap(gt::GroupedTable, parent::Table, keys::Vector{Symbol}) =
+_rewrap(gt::GroupedTable, parent::AbstractTable, keys::Vector{Symbol}) =
     GroupedTable(parent, keys, getfield(gt, :index))
 
 # An unpicked key follows its first rename.
@@ -353,7 +359,7 @@ _relocate(gt::GroupedTable, picks::Tuple, before, after)::GroupedTable =
 
 _pull(gt::GroupedTable, col)::AbstractVector = _pull(getfield(gt, :parent), col)
 
-as_table(gt::GroupedTable) = getfield(gt, :parent)
+as_table(gt::GroupedTable) = as_table(getfield(gt, :parent))
 
 nrow(gt::GroupedTable)::Int = nrow(getfield(gt, :parent))
 ncol(gt::GroupedTable)::Int = ncol(getfield(gt, :parent))
@@ -405,6 +411,8 @@ function _grplabel(grp::Tuple{GroupedTable,Int})::String
     ix = getfield(gt, :index)
     i = ix.perm[ix.starts[g]]
     p = getfield(gt, :parent)
+    # no keys: the series of a panel with no id
+    isempty(getfield(gt, :keys)) && return "(one series)"
     join(("$(_kwname(k)) = $(_fmt_value(_column(p, k, :group_by)[i]))"
           for k in getfield(gt, :keys)), ", ")
 end
@@ -527,9 +535,18 @@ _nokeychange(name::Symbol, keys::Vector{Symbol}) = name in keys && _argerror(:mu
     "Changing it would move rows between groups; call ungroup first, " *
     "and group_by again afterwards.")
 
+# What a picker skips, and a spec may not overwrite.
+_skipcols(gt::GroupedTable) = getfield(gt, :keys)
+_protect(name::Symbol, gt::GroupedTable) = _nokeychange(name, getfield(gt, :keys))
+
+# Panels refuse a window helper over groups that mix series.
+_checkwindows(gt::GroupedTable, specs::Vector{ColSpec}, verb::Symbol) = nothing
+
 function _mutate(gt::GroupedTable, specs::Vector{ColSpec})::GroupedTable
     keys = getfield(gt, :keys)
-    foreach(s -> _nokeychange(s.name, keys), specs)
+    skip = _skipcols(gt)
+    _checkwindows(gt, specs, :mutate)
+    foreach(s -> _protect(s.name, gt), specs)
     gi = getfield(gt, :index)
     t = getfield(gt, :parent)
     # No groups means no rows: use the plain path.
@@ -537,8 +554,8 @@ function _mutate(gt::GroupedTable, specs::Vector{ColSpec})::GroupedTable
     back = invperm(gi.perm)
     for s0 in specs
         t0 = t
-        for s in _unpack(s0, t0, :mutate, keys)
-            _nokeychange(s.name, keys)
+        for s in _unpack(s0, t0, :mutate, skip)
+            _protect(s.name, gt)
             st = _gsorted(t0, gi, _needed(s, t0))
             v = _unify(:mutate, s.name, _mutparts(s, st, gt), gt)
             t = _setcolumn(t, s.name, _gather(v, back))
@@ -548,7 +565,7 @@ function _mutate(gt::GroupedTable, specs::Vector{ColSpec})::GroupedTable
 end
 
 # Rows of the parent that t2 holds, in t2's order.
-function _regroup(gt::GroupedTable, t2::Table, rows::Vector{Int})::GroupedTable
+function _regroup(gt::GroupedTable, t2::AbstractTable, rows::Vector{Int})::GroupedTable
     gi = getfield(gt, :index)
     codes = gi.codes[rows]
     seen = falses(gi.ngroups)
@@ -578,6 +595,7 @@ end
 
 function _where(gt::GroupedTable, specs::Vector{ColSpec})::GroupedTable
     isempty(specs) && return gt
+    _checkwindows(gt, specs, :where)
     gi = getfield(gt, :index)
     t = getfield(gt, :parent)
     keep = fill(true, nrow(t))
@@ -611,7 +629,8 @@ function _pickrows(gt::GroupedTable, f)::Vector{Int}
     rows
 end
 
-_slicegroups(gt::GroupedTable, rows::Vector{Int})::GroupedTable =
+# A panel overrides it: the rows must stay in panel order.
+_slicegroups(gt::GroupedTable, rows::Vector{Int}, verb::Symbol)::GroupedTable =
     _regroup(gt, _take(getfield(gt, :parent), rows), rows)
 
 function _slice(gt::GroupedTable, rows::AbstractVector)::GroupedTable
@@ -619,14 +638,15 @@ function _slice(gt::GroupedTable, rows::AbstractVector)::GroupedTable
     getfield(getfield(gt, :index), :ngroups) == 0 && return _rewrap(
         gt, _slice(getfield(gt, :parent), rows), getfield(gt, :keys))
     pick(g, a, b) = (_checkrows(rows, b - a + 1, (gt, g)); rows)
-    _slicegroups(gt, _pickrows(gt, pick))
+    _slicegroups(gt, _pickrows(gt, pick), :slice)
 end
 
 _slice_head(gt::GroupedTable, n::Int)::GroupedTable =
-    _slicegroups(gt, _pickrows(gt, (g, a, b) -> 1:min(n, b - a + 1)))
+    _slicegroups(gt, _pickrows(gt, (g, a, b) -> 1:min(n, b - a + 1)), :slice_head)
 
 _slice_tail(gt::GroupedTable, n::Int)::GroupedTable =
-    _slicegroups(gt, _pickrows(gt, (g, a, b) -> max(b - a + 2 - n, 1):(b - a + 1)))
+    _slicegroups(gt, _pickrows(gt, (g, a, b) -> max(b - a + 2 - n, 1):(b - a + 1)),
+                 :slice_tail)
 
 function _slice_minmax(verb::Symbol, gt::GroupedTable, col::Symbol, n::Int, ties::Bool,
                        desc::Bool)::GroupedTable
@@ -635,7 +655,7 @@ function _slice_minmax(verb::Symbol, gt::GroupedTable, col::Symbol, n::Int, ties
     _checksortable(verb, col, v)
     sv = _gather(v, gi.perm)
     _slicegroups(gt, _pickrows(gt, (g, a, b) -> _minmax_rows(
-        verb, view(sv, a:b), col, n, ties, desc, (gt, g))))
+        verb, view(sv, a:b), col, n, ties, desc, (gt, g))), verb)
 end
 
 function _toofew(gt::GroupedTable, g::Int, N::Int, shown)
@@ -656,7 +676,8 @@ function _slice_sample(gt::GroupedTable, n::Int, rng, replace::Bool,
             n > N && _toofew(gt, g, N, shown)
         end
     end
-    _slicegroups(gt, _pickrows(gt, (g, a, b) -> _sample_rows(rng, b - a + 1, n, replace)))
+    _slicegroups(gt, _pickrows(gt, (g, a, b) -> _sample_rows(rng, b - a + 1, n, replace)),
+                 :slice_sample)
 end
 
 function _arrange(gt::GroupedTable, keys, by_group::Bool)::GroupedTable

@@ -551,9 +551,9 @@ Every verb has a documented, deterministic output order.
 - `arrange` on a grouped table sorts the whole table and ignores the groups
   unless `by_group = true` *(own choice)*.
 - `slice_min` and `slice_max` return the rows in ranked order, ties in input
-  order. `missing` is never selected. In a column with `missing`, an `n` above
-  the number of present values is an error; without `missing`, an `n` above the
-  row count returns all rows *(own choice)*.
+  order (a panel keeps its own order, see Panels). `missing` is never selected. In a
+  column with `missing`, an `n` above the number of present values is an error; without
+  `missing`, an `n` above the row count returns all rows *(own choice)*.
 - On a grouped table the `slice_*` verbs return the rows group by group, in group
   order; each group's rows in that verb's own order. `where` keeps the table's row
   order; `arrange` sorts the whole table and ignores the groups unless
@@ -652,35 +652,64 @@ p |> @mutate(prev = lag(sales), avg7 = rolling_mean(sales, 7))
 p |> group_by(:region) |> summarize(sales = sum(sales))   # new panel, id = :region
 ```
 
-- **Construction** checks that each (id, time) pair is unique (an error shows
-  the first duplicate), that `time` has no `missing`, and sorts rows by id, then
-  time. Gaps are allowed; they are never filled automatically.
+- **Construction**, `PanelTable(x; id = Symbol[], time)`, takes any Tables.jl table and
+  sorts the rows by id, in the order of `group_by`, then by time. The input is not
+  changed; an input that is already in that order shares its columns. It is an error if a
+  pair (id, time) occurs twice (the message shows the first, with both row numbers), if
+  `time` holds `missing` or `NaN`, if an id column holds `missing` or only `missing` (a
+  series with no id would merge unrelated rows; the message names the fixes: `where` to
+  drop those rows, `coalesce` to give them an id) *(own choice; tsibble accepts a missing
+  key)*, if an id column has no order, or if `time` is not a number or a date: `Int`,
+  `Float64`, `Date`, `DateTime` and the like are times, text, `Bool`, `Symbol` and `Char`
+  are not (tsibble refuses text too). Dates is not a dependency: a time needs only
+  `isless`. `-0.0` and `0.0` are one time, as in every key. No id column means one
+  series. Gaps are allowed; they are never filled automatically. A panel shares its
+  columns like a `Table`, so changing an id or time column in place (in the source, or
+  through `p.col[i] = …`) leaves its series index stale; change them with `mutate`, or
+  call `copy` first.
 - **Gaps** are explicit: `has_gaps(p; step)` and `fill_gaps(p; step, fill)`.
   `step` is given by the user (`Day(1)`, `Month(1)`, `1`). The regular grid of a
   series is `t0 + k * step` for `k = 0, 1, …` (not repeated `+`, which would
   drift on month ends); only `+`, `*` with an integer and `isless` are used, so
   `Dates` is not a dependency.
-- **An ungrouped panel behaves as grouped by its id.** Every `mutate` and
-  `where` spec runs per series, in time order: `lag`, `cumsum`, rolling windows
-  and any function a user writes see one series at a time and never cross
-  series. To compute across series, the user groups explicitly or calls
-  `as_table` first.
+- **An ungrouped panel runs the specs of `mutate` and `where` per series**, as if grouped
+  by its id, in time order: `lag`, `cumsum`, rolling windows and any function a user
+  writes see one series at a time and never cross series (tsibble does not: its `lag`
+  crosses series unless grouped by key). To compute across series, the user groups
+  explicitly or calls `as_table` first. The row verbs that run no spec (`slice_*`,
+  `distinct`, `tally`) work on the whole panel, and per group on a grouped one, as
+  on a plain table *(own choice)*; for one row per series write `group_by(p, :store) |>
+  slice_head(n = 1)`.
 - **`group_by` on a panel** is always allowed and keeps the panel. Specs then
   run per group. When the groups mix several series (for example grouping by
   `:region` when the id is `:store`), a window helper (`window_function(f)` is
-  true) is an error: lags must not cross series, so the message suggests
-  grouping by the id or summarizing to the new level first. A user function that
-  is not marked as a window function cannot be detected; the docs say so and
-  recommend the window helpers.
+  true) is an error in `mutate`, `where` and `summarize`: lags must not cross series, so
+  the message names the group, two of its series and the fix, grouping by the id as well
+  or summarizing to the new level first (`summarize` checks the groups it uses: the keys
+  and the time column). The check reads the function of a spec (`:x => lag`), the
+  functions that a macro expression calls (`@mutate(g, d = x - lag(x))`, the value of an
+  interpolated `$f`, and a function after a pipe, `x |> lag`) and the functions of an
+  `across`; a group with the id columns among its keys is never mixed and costs
+  nothing. A user function that is not marked as a window function
+  cannot be detected (`x -> lag(x)` runs); the docs say so and recommend the window
+  helpers. A window helper is one whose value in a row depends on the order of the rows
+  (`lag`, `lead`, and the `rolling_*` of Phase 8), so `window_function` is true for those
+  only; the ranks depend on the values of the group and break ties by the fixed panel
+  order, so a cross-sectional rank (`group_by(p, :date)`, then `min_rank`) is allowed
+  *(own choice)*.
 - **`summarize` on a panel** summarizes per group *and per time point*. The
-  result is a new `PanelTable` whose id is the group columns (no groups: a single
-  series). For one row per series over the whole period, the user writes
-  `as_table(p) |> group_by(:store) |> summarize(…)`.
+  result is a new `PanelTable` whose id is the group columns other than the time
+  column (no groups: a single series), with the id columns first, then the time, then
+  the results. Grouping by the time column alone gives a single series. A group column
+  with `missing` is an error, as a panel id cannot hold it. For one row per series over
+  the whole period, the user writes `as_table(p) |> group_by(:store) |> summarize(…)`.
 - **The general rule:** a verb returns a `PanelTable` when its result still has
   the id and time columns unchanged and every (id, time) pair is still unique.
-  Verbs that can duplicate rows (`slice_sample(…; replace = true)`, joins,
-  `bind_rows`) check uniqueness again and raise an error naming the duplicate
-  and the fix.
+  Verbs that can duplicate rows (`slice(p, [1, 1])`, `slice_sample(…; replace = true)`,
+  joins, `bind_rows`) check uniqueness again and raise an error naming the duplicate
+  and the fix. The rows of a panel stay in id-then-time order, so `slice`, `slice_min`,
+  `slice_max` and `slice_sample` return the chosen rows in that order, not ranked or
+  shuffled *(own choice; a panel never holds its rows in another order)*.
 - **Errors at the verb that would break the panel**, naming the fix
   (`as_table(p)` first): `select` or `distinct` without the id or time columns, a
   `mutate`, `separate` or `unite` that overwrites or removes them, and
@@ -803,8 +832,10 @@ options only choose among the documented behaviours of a verb.
   `resolve(selector, t)` method that returns the picked names; it may look at
   the names and the column types of the table `t`.
 - **New window helper:** a function of a whole column. It already runs per group and per
-  series, because every specification does; a method `window_function(::typeof(f)) =
-  true` marks it so that a panel can refuse it over groups that mix series.
+  series, because every specification does. If its value in a row depends on the order of
+  the rows (the row before or after, as in `lag`), a method `window_function(::typeof(f))
+  = true` marks it so that a panel can refuse it over groups that mix series; a function
+  of the values only, such as a rank, needs no method.
 - **New fast reduction:** a `grouped_reduce(::typeof(f), column, groups)` method;
   `summarize(:x => f)` then uses it.
 - **New table types** from other packages: methods for `Table`, `GroupedTable` or

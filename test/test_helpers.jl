@@ -428,8 +428,12 @@ end
 end
 
 @testset "window_function" begin
-    for f in (lag, lead, row_number, min_rank, dense_rank, percent_rank, cume_dist, ntile)
+    for f in (lag, lead)
         @test window_function(f) === true
+    end
+    # ranks depend on the values, not on row order
+    for f in (row_number, min_rank, dense_rank, percent_rank, cume_dist, ntile)
+        @test window_function(f) === false
     end
     for f in (sum, cumsum, x -> x, between, case_when, each(sqrt), identity, n_distinct)
         @test window_function(f) === false

@@ -301,7 +301,15 @@ function _summaryvec(s::ColSpec, base::Table, gi::GroupIndex, gt)::Vector
     _unifyparts(s.name, _sumparts(s, st, gi, gt, empty), gt)
 end
 
-function _summarize(t::AbstractTable, specs::Vector{ColSpec})::Table
+# The time column of a panel is a key that ungroup does not remove.
+_keyname(name::Symbol, tm) = name == tm ? _argerror(:summarize,
+    "a result column has the name of the time column of the panel", name,
+    "Give the result another name, for example total = ..., or call as_table first.") :
+    _argerror(:summarize, "a result column has the name of a group column", name,
+        "Give the result another name, for example total = ..., or call ungroup first.")
+
+function _summarize(t::AbstractTable, specs::Vector{ColSpec},
+                    tm::Union{Nothing,Symbol} = nothing)::Table
     isempty(specs) && _nosummaries()
     gt = t isa GroupedTable ? t : nothing
     base = gt === nothing ? t : getfield(gt, :parent)
@@ -314,10 +322,7 @@ function _summarize(t::AbstractTable, specs::Vector{ColSpec})::Table
     end
     gi = gt === nothing ? _wholeindex(nrow(base)) : getfield(gt, :index)
     for s in specs
-        s.name in keys && _argerror(:summarize,
-            "a result column has the name of a group column", s.name,
-            "Give the result another name, for example total = ..., or call " *
-            "ungroup first.")
+        s.name in keys && _keyname(s.name, tm)
     end
     names = copy(keys)
     cols = gt === nothing ? AbstractVector[] : _keycols(gt, :summarize)

@@ -1,5 +1,5 @@
 isdefined(@__MODULE__, :same_table) || include("checks.jl")
-import Tables, CSV, Arrow, DataFrames
+import Tables, CSV, Arrow, DataFrames, Dates
 
 @testset "compat" begin
     t = Table(; id = [1, 2, 3], name = ["a", "b", "c"], x = [1.5, missing, 3.0])
@@ -195,4 +195,27 @@ import Tables, CSV, Arrow, DataFrames
         @test isequal(ungroup(r).x, [1.5, 4.0, missing])
         @test isequal(Table(at), src)                    # input unchanged
     end
+end
+@testset "compat: panels" begin
+    csv = "store,date,x\nb,2020-01-02,2.5\na,2020-01-01,1.5\nb,2020-01-01,\n"
+    cf = CSV.File(IOBuffer(csv))
+    p = PanelTable(cf; id = :store, time = :date)
+    @test p isa PanelTable && p.store == ["a", "b", "b"]
+    @test p.date == [Dates.Date(2020, 1, 1), Dates.Date(2020, 1, 1), Dates.Date(2020, 1, 2)]
+    @test isequal(p.x, [1.5, missing, 2.5]) && eltype(p.x) == Union{Missing,Float64}
+    r = mutate(p; prev = :x => lag)
+    @test isequal(r.prev, [missing, missing, missing])
+    df = DataFrames.DataFrame(p)
+    @test DataFrames.names(df) == ["store", "date", "x"] && df.store == p.store
+    p2 = PanelTable(df; id = :store, time = :date)
+    @test isequal(p2, p)
+    @test getfield(getfield(p2, :table), :columns)[1] === df.store       # sorted: shared
+    shuffled = DataFrames.DataFrame(store = ["b", "a"], date = [2, 1], x = [1.0, 2.0])
+    ps = PanelTable(shuffled; id = :store, time = :date)
+    @test ps.store == ["a", "b"] && shuffled.store == ["b", "a"]
+    s = summarize(group_by(p, :store); m = :x => (x -> count(!ismissing, x)))
+    @test s isa PanelTable && DataFrames.DataFrame(s).m == [1, 0, 1]
+    io = IOBuffer(); Arrow.write(io, as_table(p)); seekstart(io)
+    pa = PanelTable(Arrow.Table(io); id = :store, time = :date)
+    @test isequal(pa, p) && nseries(pa) == 2
 end

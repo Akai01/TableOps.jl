@@ -771,6 +771,12 @@ drawn within each group and the result is grouped. Without replacement a group w
 fewer than `n` rows is an error that names the group, and nothing is drawn; use
 `replace = true` or a smaller `n`.
 
+# Panels
+
+On a [`PanelTable`](@ref) the sampled rows come back in panel order, not in the order
+drawn, and `replace = true` is an error whenever a row is drawn twice, because a panel
+holds each (id, time) pair once; sample `as_table(p)` for a sample with repeats.
+
 # Examples
 The usual call (the sample depends on the generator):
 
@@ -814,7 +820,10 @@ function slice_sample(; n = nothing, rng = nothing, replace = false)
 end
 
 # shown is the n as the user gave it, for the messages.
-function _slice_sample(t::Table, n::Int, rng, replace::Bool, shown = n)::Table
+_slice_sample(t::Table, n::Int, rng, replace::Bool, shown = n)::Table =
+    _take(t, _samplerows(t, n, rng, replace, shown))
+
+function _samplerows(t::Table, n::Int, rng, replace::Bool, shown)::Vector{Int}
     N = nrow(t)
     n > 0 && N == 0 && _argerror(:slice_sample,
         "cannot sample from a table with no rows", Text("n = $shown with 0 rows"),
@@ -822,7 +831,7 @@ function _slice_sample(t::Table, n::Int, rng, replace::Bool, shown = n)::Table
     !replace && n > N && _argerror(:slice_sample,
         "n is larger than the number of rows", Text("n = $shown with $(_rows(N))"),
         "Use n = $N or less, or replace = true to sample with replacement.")
-    _take(t, _sample_rows(rng, N, n, replace))
+    _sample_rows(rng, N, n, replace)
 end
 
 # Partial Durstenfeld shuffle: the first n steps.

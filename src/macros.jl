@@ -560,6 +560,7 @@ function _rwfn(x, bound::Set{Symbol}, ctx::_Ctx)
     n = length(ctx.holes)
     r = _rw(x, bound, ctx)
     Meta.isexpr(x, :$) && push!(ctx.fnholes, n + 1)
+    _ispath(x) && !(_root(x) in bound) && _addcall!(ctx, x)
     r
 end
 
@@ -760,6 +761,7 @@ _calls(f::_NFn) = f.calls
 
 _hascol(t::Table, n::Symbol) = haskey(getfield(t, :lookup), n)
 _hascol(t::GroupedTable, n::Symbol) = _hascol(getfield(t, :parent), n)
+_hascol(p::PanelTable, n::Symbol) = _hascol(getfield(p, :table), n)
 
 # A function in a pick position is read as a missing column.
 function _unknown(verb::Symbol, name::Symbol, t, isfun::Bool = false)
@@ -837,13 +839,14 @@ function _kind(e)
     :general
 end
 
-# The call heads that exist in the user's scope, as a tuple.
-function _callsexpr(calls)
+# The call heads that exist in the user's scope, as a tuple; the
+# values of the $f holes are calls too.
+function _callsexpr(calls, holes::Vector{Symbol} = Symbol[])
     vals = Any[c isa Symbol ? _valueof(c) :
         Expr(:if, Expr(:isdefined, _root(c)),
              Expr(:try, Expr(:block, c), Symbol("#e"), Expr(:block, _ref(:_UNDEF))),
              _ref(:_UNDEF)) for c in calls]
-    Expr(:call, _ref(:_known), Expr(:tuple, vals...))
+    Expr(:call, _ref(:_known), Expr(:tuple, vals..., holes...))
 end
 
 _known(t::Tuple) = filter(x -> !(x isa _Undef), t)
@@ -873,7 +876,8 @@ function _specexpr(verb::Symbol, e)
                   fill(true, length(ctx.forced))...)
     mk = Expr(:call, _ref(:_MSpec), QuoteNode(kind), Expr(:tuple, QuoteNode.(names)...),
         forced, vals, Expr(:->, Expr(:tuple, params...), body), ctx.usesn,
-        kind === :call1 ? e.args[1] : nothing, _callsexpr(ctx.calls))
+        kind === :call1 ? e.args[1] : nothing,
+        _callsexpr(ctx.calls, [Symbol("#v", i) for i in ctx.fnholes]))
     isempty(ctx.holes) && return mk
     hs = [i in ctx.fnholes ? Expr(:call, _ref(:_nobangval), QuoteNode(ctx.verb), h) : h
           for (i, h) in enumerate(ctx.holes)]
@@ -986,7 +990,7 @@ end
 
 # A call of a function that returns a table.
 const _TABLEFNS = Set{Symbol}([setdiff(keys(_MODES), [:pull])...,
-                               :summarise, :Table, :as_table])
+                               :summarise, :Table, :as_table, :PanelTable])
 
 # The function name of a call, also as TableOps.name.
 function _calledname(e)
@@ -1009,10 +1013,19 @@ _acrosscall(e) = _calledname(e) === :across
 _acrossm(cols, fns, names) = across(cols, fns; names)
 
 # Else a bare name would silently read a variable.
+_sumbase(t::Table) = t
+_sumbase(gt::GroupedTable) = _sumbase(getfield(gt, :parent))
+_sumbase(p::PanelTable) = getfield(p, :table)
+
+# What summarize groups by; a panel adds its time column.
+_sumskip(t::Table) = Symbol[]
+_sumskip(gt::GroupedTable{Table}) = getfield(gt, :keys)
+_sumskip(p::PanelTable) = Symbol[getfield(p, :time)]
+_sumskip(gp::GroupedTable{PanelTable}) =
+    unique(vcat(getfield(gp, :keys), getfield(getfield(gp, :parent), :time)))
+
 function _noacrossvar(args::Tuple, kwv::Tuple, t::AbstractTable)
-    gt = t isa GroupedTable ? t : nothing
-    base = gt === nothing ? t : getfield(gt, :parent)
-    skip = gt === nothing ? Symbol[] : getfield(gt, :keys)
+    base, skip = _sumbase(t), _sumskip(t)
     made = Set{Symbol}()
     for a in args
         a isa Across && union!(made, (s.name for s in _across(a, base, :summarize, skip)))

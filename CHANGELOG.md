@@ -9,13 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `PanelTable(x; id, time)`, a table of time series sorted by id and time, with
+  `panel_id`, `panel_time`, `nseries` and `series_ids`. Construction checks that each
+  (id, time) pair is unique and that time (and every id) has no `missing`. An ungrouped
+  panel runs `mutate` and `where` per series, so `lag` and `cumsum` never cross series;
+  `group_by` keeps the panel, and a window helper over a group that mixes series is an
+  error in `mutate`, `where` and `summarize`, also through an interpolated `$f` or a
+  pipe (`x |> lag`); `summarize` gives a new panel per group and time point; `arrange`,
+  and a `select`, `distinct` or `mutate` that would drop or change the id or time
+  columns, are errors that name the fix; `slice*` return the rows in panel order and
+  refuse a repeated row.
 - Vector helpers for `mutate`, `where` and `summarize`: `lag` and `lead` (`k`, `default`;
   a negative `k` is an error, the result type follows the combine rule), `row_number`,
   `min_rank`, `dense_rank`, `percent_rank`, `cume_dist` and `ntile` (`missing` stays
   `missing`, `NaN` is the largest value, `percent_rank` of one value is `0.0`), `between`
   (three-valued, as SQL) and `case_when(cond => value, …; default = missing)`. On a grouped
   table they run once per group, so a `lag` starts again in each group.
-- `window_function(f)`: `true` for the window helpers; add a method for your own helper.
+- `window_function(f)`: `true` for the helpers whose value depends on the order of the rows
+  (`lag`, `lead`), which a panel refuses over groups that mix series; the ranks give
+  `false`; add a method for your own helper.
 - `across(cols, fns; names = "{col}_{fn}")` in `mutate`, `summarize`, `@mutate` and
   `@summarize`: one result for each picked column and function, `fns` a function, a vector
   or a `NamedTuple`; pickers leave out the group columns; it runs before the named

@@ -574,11 +574,13 @@ case_when(args...; kw...) = _argerror(:case_when, "needs condition => value pair
     window_function(f)
 
 `true` if `f` is a window helper: a function of a whole column whose value in a row depends
-on the other rows of its group or series. These are [`lag`](@ref), [`lead`](@ref),
-[`row_number`](@ref), [`min_rank`](@ref), [`dense_rank`](@ref), [`percent_rank`](@ref),
-[`cume_dist`](@ref) and [`ntile`](@ref); every other function gives `false`. Panel tables
-(a later release; see the design) will read this trait to refuse a window helper over
-groups that mix several series. To mark your own helper, add a method:
+on the order of the rows of its group or series, on the row before or after it, so that it
+must not run over a group that mixes several series. These are [`lag`](@ref) and
+[`lead`](@ref); every other function gives `false`. The ranks ([`min_rank`](@ref),
+[`ntile`](@ref) and the others) depend on the values of the group, not on the order of
+its rows (a tie goes by row order, which a panel fixes), so they give `false`. A
+[`PanelTable`](@ref) reads this trait to refuse a window helper over groups that mix series.
+To mark your own helper, add a method:
 
 ```julia
 myhelper(x) = ...
@@ -600,9 +602,3 @@ julia> window_function(lag), window_function(sum)
 window_function(f) = false
 window_function(::typeof(lag)) = true
 window_function(::typeof(lead)) = true
-window_function(::typeof(row_number)) = true
-window_function(::typeof(min_rank)) = true
-window_function(::typeof(dense_rank)) = true
-window_function(::typeof(percent_rank)) = true
-window_function(::typeof(cume_dist)) = true
-window_function(::typeof(ntile)) = true

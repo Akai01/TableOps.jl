@@ -11,6 +11,15 @@ function same_table(a, b)
             return false
         return same_table(getfield(a, :parent), getfield(b, :parent))
     end
+    (a isa TableOps.PanelTable) == (b isa TableOps.PanelTable) || return false
+    if a isa TableOps.PanelTable
+        getfield(a, :id) == getfield(b, :id) && getfield(a, :time) == getfield(b, :time) ||
+            return false
+        ia, ib = getfield(a, :series), getfield(b, :series)
+        all(f -> getfield(ia, f) == getfield(ib, f), fieldnames(TableOps.GroupIndex)) ||
+            return false
+        return same_table(getfield(a, :table), getfield(b, :table))
+    end
     na, nb = getfield(a, :names), getfield(b, :names)
     na == nb || return false
     ca, cb = getfield(a, :columns), getfield(b, :columns)
@@ -67,6 +76,18 @@ function check_grouped_input_unchanged(f, gt)
     y = f(gt)
     @test unchanged(getfield(gt, :parent), snap)
     @test getfield(gt, :keys) == keys
+    @test map(n -> getfield(ix, n), (:codes, :perm, :starts)) == saved
+    return y
+end
+
+function check_panel_unchanged(f, p)
+    snap = snapshot(getfield(p, :table))
+    ix = getfield(p, :series)
+    saved = map(n -> copy(getfield(ix, n)), (:codes, :perm, :starts))
+    id = copy(getfield(p, :id))
+    y = f(p)
+    @test unchanged(getfield(p, :table), snap)
+    @test getfield(p, :id) == id
     @test map(n -> getfield(ix, n), (:codes, :perm, :starts)) == saved
     return y
 end
