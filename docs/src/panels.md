@@ -8,4 +8,6 @@ panel_id
 panel_time
 nseries
 series_ids
+has_gaps
+fill_gaps
 ```

@@ -219,3 +219,15 @@ end
     pa = PanelTable(Arrow.Table(io); id = :store, time = :date)
     @test isequal(pa, p) && nseries(pa) == 2
 end
+@testset "compat: gaps" begin
+    csv = "store,date,x\na,2020-01-01,1.5\na,2020-01-04,2.5\n"
+    p = PanelTable(CSV.File(IOBuffer(csv)); id = :store, time = :date)
+    @test has_gaps(p; step = Dates.Day(1))
+    r = fill_gaps(p; step = Dates.Day(1), fill = (x = 0.0,))
+    d = DataFrames.DataFrame(r)
+    @test d.date == [Dates.Date(2020, 1, k) for k in 1:4] && d.x == [1.5, 0.0, 0.0, 2.5]
+    @test fill_gaps(r; step = Dates.Day(1)) === r
+    df = DataFrames.DataFrame(store = ["a", "a"], date = [1, 3], x = [1.0, 2.0])
+    gap = PanelTable(df; id = :store, time = :date)
+    @test DataFrames.DataFrame(fill_gaps(gap; step = 1)).date == [1, 2, 3]
+end

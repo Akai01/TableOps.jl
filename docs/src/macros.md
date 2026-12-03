@@ -24,4 +24,5 @@ forces the variable, `:name` the column.
 @summarize
 @summarise
 @tally
+@fill_gaps
 ```

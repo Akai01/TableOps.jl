@@ -926,7 +926,8 @@ const _MODES = Dict{Symbol,Tuple{Symbol,Symbol}}(
     :slice => (:value, :value), :slice_head => (:value, :value),
     :slice_tail => (:value, :value), :slice_min => (:pick, :value),
     :slice_max => (:pick, :value), :slice_sample => (:value, :value),
-    :group_by => (:pick, :value), :ungroup => (:value, :value), :tally => (:pick, :value))
+    :group_by => (:pick, :value), :ungroup => (:value, :value), :tally => (:pick, :value),
+    :fill_gaps => (:value, :value))
 
 function _split(verb::Symbol, args)
     m = _macroname(verb)
@@ -964,7 +965,8 @@ _recipe(mode::Symbol, verb::Symbol, x) =
 
 # Positional arguments the pipe form of a verb takes.
 const _PIPEARITY = Dict(:slice => 1, :slice_min => 1, :slice_max => 1, :pull => 1,
-    :slice_head => 0, :slice_tail => 0, :slice_sample => 0, :ungroup => 0)
+    :slice_head => 0, :slice_tail => 0, :slice_sample => 0, :ungroup => 0,
+    :fill_gaps => 0)
 
 # Slice rows are plain Julia, so n() has no meaning.
 function _nofn(e)

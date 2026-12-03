@@ -13,7 +13,8 @@ first, with both row numbers), if `time` holds `missing` or `NaN`, if an id colu
 `missing`, if an id column has no order, or if `time` is not a number or a date: `Int`,
 `Float64`, `Date` and `DateTime` are times; text, `Bool`, `Symbol` and `Char` are not.
 TableOps does not depend on Dates, a time needs only `isless`. `-0.0` and `0.0` are one
-time. Gaps are allowed and nothing fills them automatically.
+time. Gaps are allowed and nothing fills them automatically: see [`has_gaps`](@ref) and
+[`fill_gaps`](@ref).
 
 A panel shares its columns like a `Table`, so changing an id or time column in place (in
 `x`, or through `p.col[i] = …`) leaves the series index of the panel stale; change them
@@ -36,6 +37,7 @@ panel like this:
 | `group_by` | grouped panel; see the window rule below |
 | `summarize` | a panel with a row per group and time point; id = the groups |
 | `tally`, `as_table` | a plain `Table` |
+| `fill_gaps` | a panel with a row for each missing point of the regular grid |
 
 `slice_min` and the other `slice*` verbs return the chosen rows in panel order, not ranked
 or shuffled, and a repeated row (`slice(p, [1, 1])`, `slice_sample` with `replace = true`
@@ -641,3 +643,420 @@ _summarize(p::PanelTable, specs::Vector{ColSpec})::PanelTable =
     _summarizepanel(p, Symbol[], specs)
 _summarize(gp::GroupedTable{PanelTable}, specs::Vector{ColSpec})::PanelTable =
     _summarizepanel(getfield(gp, :parent), getfield(gp, :keys), specs)
+# The grid is t0 + k * step, never repeated addition.
+_gridpoint(t0, step, k::Int) = t0 + k * step
+_wide(x::BigInt) = x
+_wide(x::Integer) = Int128(x)
+_gridpoint(t0::Integer, step::Integer, k::Int) = _wide(t0) + Int128(k) * _wide(step)
+
+# Dates print as 2020-01-31 and 1 day, not as calls.
+_timestr(x) = x isa AbstractString ? repr(x) : string(x)
+
+function _stepkw(verb::Symbol, step)
+    step === nothing && _argerror(verb, "step is required", Text("no step"),
+        "Write $verb(p; step = 1), or step = Day(1) for dates.")
+    step === missing && _argerror(verb, "step cannot be missing", step,
+        "Write $verb(p; step = 1), or step = Day(1) for dates.")
+    step
+end
+
+function _badstep(verb::Symbol, step, T::Type)
+    _argerror(verb, "step cannot be added to the time column",
+        Text("$(_timestr(step)) of type $(typeof(step)) for times of type $T"),
+        "Use a step of the time's own kind: a number for numbers, Day(1) or " *
+        "Month(1) for dates.")
+end
+
+# Whether the step is positive and finite; nothing if it has no order.
+function _positive(step)::Union{Bool,Nothing}
+    step isa AbstractFloat && !isfinite(step) && return false
+    try
+        isless(zero(step), step)
+    catch e
+        e isa MethodError || rethrow()
+        nothing
+    end
+end
+
+_notforward(verb::Symbol, step) = _argerror(verb, "step must move time forward",
+    Text(_timestr(step)), "Use a positive step such as 1 or Day(1).")
+
+# A step with no order must advance the first time of every series.
+function _checkforward(verb::Symbol, t0, step)
+    g = _gridpoint(t0, step, 1)
+    try
+        isless(t0, g) || _notforward(verb, step)
+    catch e
+        e isa MethodError || rethrow()
+        _badstep(verb, step, typeof(t0))
+    end
+end
+
+# Float grid points a step apart must not round together.
+function _checkspacing(verb::Symbol, p::PanelTable, g::Int, t0, tl, step)
+    t0 isa Number && step isa Number || return
+    t0 isa AbstractFloat || step isa AbstractFloat || return
+    F = typeof(t0 + step)
+    F <: AbstractFloat || return
+    e = eps(F(max(abs(t0), abs(tl))))
+    (!isfinite(e) || F(step) >= 2 * e) || _precision(verb, p, g, tl, step)
+end
+
+function _precision(verb::Symbol, p::PanelTable, g::Int, ti, step)
+    tm = getfield(p, :time)
+    ids = getfield(p, :id)
+    at = isempty(ids) ? "" : " in the series $(_serieslabel(p, g))"
+    _argerror(verb, "step is below the precision of the times, or the times wrap " *
+        "around", Text("$(_kwname(tm)) = $(_timestr(ti))$at, step = $(_timestr(step))"),
+        "Use a larger step, or integer times (tenths as integers, not 0.1). A time of " *
+        "day wraps at midnight and its step must be under a day: use DateTime for a " *
+        "longer step or a series that crosses days.")
+end
+
+function _checkstep(verb::Symbol, tcol::AbstractVector, step)::Bool
+    isempty(tcol) && return false
+    t0 = tcol[1]
+    g = try
+        _gridpoint(t0, step, 1)
+    catch e
+        e isa Union{MethodError,InexactError,OverflowError} || rethrow()
+        _badstep(verb, step, typeof(t0))
+    end
+    try
+        isless(t0, g)
+    catch e
+        e isa MethodError || rethrow()
+        _badstep(verb, step, typeof(t0))
+    end
+    pos = _positive(step)
+    pos === false && _notforward(verb, step)
+    pos === nothing
+end
+
+_sametime(a, b) = isequal(_nz(a), _nz(b))
+
+function _kadd(verb::Symbol, step, k::Int, d::Int)::Int
+    s, over = Base.Checked.add_with_overflow(k, d)
+    over && _argerror(verb, "step is far smaller than the time span",
+        Text(_timestr(step)), "Use a larger step.")
+    s
+end
+
+# Grid index of ti after index k (tp is the grid point k): 0 if ti is
+# off the grid, -1 if the grid stalls where it brackets ti. A grid
+# that falls (a wrap) puts ti between its last point and the wrap.
+function _gridfind(verb::Symbol, t0, step, ti, tp, k::Int)::Int
+    lo, vlo = k + 1, _gridpoint(t0, step, k + 1)
+    isless(vlo, tp) && return 0
+    isless(tp, vlo) || return -1
+    _sametime(vlo, ti) && return lo
+    isless(ti, vlo) && return 0
+    d = 1
+    v = _gridpoint(t0, step, _kadd(verb, step, lo, d))
+    while isless(vlo, v) && isless(v, ti)
+        lo, vlo = lo + d, v
+        d *= 2
+        v = _gridpoint(t0, step, _kadd(verb, step, lo, d))
+    end
+    hi, vhi = lo + d, v
+    while hi - lo > 1
+        mid = lo + (hi - lo) ÷ 2
+        vm = _gridpoint(t0, step, mid)
+        if isless(vlo, vm) && isless(vm, ti)
+            lo, vlo = mid, vm
+        else
+            hi, vhi = mid, vm
+        end
+    end
+    isless(vhi, vlo) && return 0
+    isless(vlo, vhi) || return -1
+    _sametime(vhi, ti) ? hi : 0
+end
+
+function _offgrid(verb::Symbol, p::PanelTable, g::Int, t0, step, ti)
+    tm = getfield(p, :time)
+    ids = getfield(p, :id)
+    at = isempty(ids) ? "" : " in the series $(_serieslabel(p, g))"
+    hint = t0 isa AbstractFloat || step isa AbstractFloat ?
+        " A float step such as 0.1 has rounding error: use integer times, for example " *
+        "tenths as integers." : t0 isa Number ? "" :
+        " A month-end series is on the grid of Month(1) only if it starts on a 31st: " *
+        "start it there, or store the first day of each month."
+    _argerror(verb, "a time is not on the grid of its series",
+        Text("$(_kwname(tm)) = $(_timestr(ti))$at, the grid is " *
+             "$(_timestr(t0)) + k * $(_timestr(step))"),
+        "Every time of a series must be its first time plus a whole number of steps: " *
+        "check step, or move the times onto the grid first." * hint)
+end
+
+# ks[i] is the grid index of row i; returns the gaps.
+function _gridseries!(verb::Symbol, ks::Vector{Int}, times::AbstractVector, a::Int,
+                      b::Int, step, p::PanelTable, g::Int)::Int
+    t0 = times[a]
+    ks[a] = 0
+    gaps = 0
+    b > a && _checkspacing(verb, p, g, t0, times[b], step)
+    for i in a + 1:b
+        k = _gridfind(verb, t0, step, times[i], times[i - 1], ks[i - 1])
+        k == 0 && _offgrid(verb, p, g, t0, step, times[i])
+        k < 0 && _precision(verb, p, g, times[i], step)
+        ks[i] = k
+        gaps += k - ks[i - 1] - 1
+    end
+    gaps
+end
+
+# Grid index of every row, and the missing grid points.
+function _grid(verb::Symbol, p::PanelTable, step)::Tuple{Vector{Int},Int128}
+    tcol = _column(getfield(p, :table), getfield(p, :time), verb)
+    gi = getfield(p, :series)
+    ks = zeros(Int, nrow(p))
+    isempty(tcol) && return ks, Int128(0)
+    probe = _checkstep(verb, tcol, step)
+    count = Int128(0)
+    for g in 1:gi.ngroups
+        a, b = gi.starts[g], gi.starts[g + 1] - 1
+        probe && b > a && _checkforward(verb, tcol[a], step)
+        count += _gridseries!(verb, ks, tcol, a, b, step, p, g)
+    end
+    ks, count
+end
+
+"""
+    has_gaps(p; step)
+    has_gaps(; step)
+
+`true` if a series of the panel `p` skips a point of its regular grid, `false` otherwise.
+`step` is required: a number for numbers (`1`), a `Dates` period for dates (`Day(1)`,
+`Month(1)`). The grid of a series starts at its first time `t0` and holds `t0 + k * step`
+for `k = 0, 1, …`, up to its last time; each series has its own grid. The grid is computed
+as `t0 + k * step`, not by adding `step` again and again, so a series of month ends that
+starts on a 31-day month has no gaps with `Month(1)`. Every time of a series must lie on its
+grid: a time between two grid points is an `ArgumentError`, because there is no step that
+describes the series. A float step has rounding error (`0.1`); use whole steps for floats.
+`step` must move time forward, and must be of the time's own kind (`Day(1)` is no step
+for numbers). Grid points that do not strictly increase, because the step is below the
+precision of float times (a float step must be at least twice the spacing of the floats at
+the series' times, so `1.25` is too small at `1e16`) or because a time of day wraps at
+midnight, are an `ArgumentError`. For a time of day (`Time`) the step must be less than one
+day: use `DateTime` for longer steps and for series that cross days. A grouped panel is
+checked as the panel it holds. The second form returns a function of a panel, for use with
+`|>`.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> p = PanelTable((s = ["a", "a", "a"], t = [1, 4, 7]); id = :s, time = :t);
+
+julia> has_gaps(p; step = 1), has_gaps(p; step = 3)
+(true, false)
+```
+"""
+has_gaps(x; step = nothing) = _hasgaps(_table(x, :has_gaps), _stepkw(:has_gaps, step))
+has_gaps(; step = nothing) = (s = _stepkw(:has_gaps, step); x -> has_gaps(x; step = s))
+
+_hasgaps(p::PanelTable, step)::Bool = _grid(:has_gaps, p, step)[2] > 0
+_hasgaps(gp::GroupedTable{PanelTable}, step)::Bool = _hasgaps(getfield(gp, :parent), step)
+_hasgaps(x, step) = _notpanel(:has_gaps, x)
+
+function _checkfill(fill)::NamedTuple
+    fill isa NamedTuple || _argerror(:fill_gaps, "fill must be a NamedTuple", fill,
+        "Write fill = (x = 0, label = \"none\"), or leave it out for missing.")
+    for (k, v) in pairs(fill)
+        v === nothing && _argerror(:fill_gaps, "a fill value cannot be nothing",
+            Text("$k = nothing"), "Use missing to leave the rows empty, or leave $k " *
+            "out of fill.")
+        (v isa AbstractVector || _notvalue(v) || _istable(v)) && _argerror(:fill_gaps,
+            "a fill value must be one value", Text("$k = $(_fmt_value(v))"),
+            "Give one value, for example $k = 0.")
+    end
+    fill
+end
+
+# A fill joins the column type by the combine rule.
+function _filltype(name::Symbol, col::AbstractVector, v)::Type
+    T = eltype(col)
+    v === missing && return Union{Missing,T}
+    S, V = nonmissingtype(T), typeof(v)
+    S === Union{} && return Union{Missing,V}
+    C = S === V ? S : _combine(Type[S, V])
+    C === nothing && _argerror(:fill_gaps, "a fill value does not fit its column",
+        Text("$name holds $T, the value $(_fmt_value(v)) has type $V"),
+        "Give a value of the column's type; numbers combine, other types do not.")
+    if C <: AbstractFloat
+        i = _maybeint(T) ? findfirst(x -> !_isexact(x, C), col) : nothing
+        i === nothing || _argerror(:fill_gaps, "an integer has no exact $C value",
+            Text("$name holds $(col[i])"), "Give an integer fill value, for example " *
+            "$name = 0, or convert the column yourself. $C holds every integer up to " *
+            "2^$(precision(C)).")
+        _isexact(v, C) || _argerror(:fill_gaps, "an integer fill value has no exact " *
+            "$C value", Text("$name holds $T, the fill value $v is not exact in $C"),
+            "Give a $C fill value, or an integer up to 2^$(precision(C)).")
+    end
+    Missing <: T ? Union{Missing,C} : C
+end
+
+function _fillcol(col::AbstractVector, ::Type{R}, pos::Vector{Int}, nout::Int,
+                  v)::Vector{R} where {R}
+    out = Vector{R}(undef, nout)
+    fill!(out, v)
+    for i in eachindex(pos)
+        out[pos[i]] = col[i]
+    end
+    out
+end
+
+function _gridtime(::Type{S}, t0, step, k::Int)::S where {S}
+    g = _gridpoint(t0, step, k)
+    g isa S && return g
+    c = try
+        convert(S, g)
+    catch e
+        e isa Union{MethodError,InexactError,OverflowError} || rethrow()
+        nothing
+    end
+    c !== nothing && _sametime(c, g) && return c
+    _argerror(:fill_gaps, "a grid time is not a value of the time column",
+        Text("$(_timestr(g)), not of type $S"),
+        "Use a step that keeps the times in the type of the column.")
+end
+
+# src[j]: row that output row j copies the id from.
+function _fillpos!(pos::Vector{Int}, src::Vector{Int}, newpos::Vector{Int},
+                   newt::Vector{S}, ks::Vector{Int}, gi::GroupIndex,
+                   times::AbstractVector, step, p::PanelTable) where {S}
+    j = m = 0
+    for g in 1:gi.ngroups
+        a, b = gi.starts[g], gi.starts[g + 1] - 1
+        t0 = times[a]
+        for i in a:b
+            if i > a
+                prev::S = times[i - 1]
+                for k in ks[i - 1] + 1:ks[i] - 1
+                    j += 1
+                    m += 1
+                    src[j] = i - 1
+                    newpos[m] = j
+                    newt[m] = _gridtime(S, t0, step, k)
+                    isless(prev, newt[m]) || _precision(:fill_gaps, p, g, newt[m], step)
+                    prev = newt[m]
+                end
+                ks[i] - ks[i - 1] > 1 && !isless(prev, times[i]) &&
+                    _precision(:fill_gaps, p, g, times[i], step)
+            end
+            j += 1
+            pos[i] = j
+            src[j] = i
+        end
+    end
+end
+
+function _putnew!(out::AbstractVector, newpos::Vector{Int}, newt::AbstractVector)
+    for m in eachindex(newpos)
+        out[newpos[m]] = newt[m]
+    end
+    out
+end
+
+function _fillgaps(p::PanelTable, step, fill::NamedTuple)::PanelTable
+    t, ids, tm = getfield(p, :table), getfield(p, :id), getfield(p, :time)
+    names, cols = getfield(t, :names), getfield(t, :columns)
+    for k in keys(fill)
+        k in names || _notfound(:fill_gaps, k, names)
+        (k in ids || k == tm) && _argerror(:fill_gaps,
+            "a fill value for an id or time column", k,
+            "New rows take the id of their series and a time of the grid; " *
+            "leave $k out of fill.")
+    end
+    types = Type[(n in ids || n == tm) ? eltype(c) :
+        _filltype(n, c, get(fill, n, missing)) for (n, c) in zip(names, cols)]
+    ks, count = _grid(:fill_gaps, p, step)
+    count == 0 && return p
+    count * length(names) > Sys.total_memory() ÷ sizeof(Int) &&
+        _argerror(:fill_gaps,
+        "too many rows would be added", Text("$(_rows(count)) to add to $(_rows(nrow(p)))"),
+        "Check step: the grid is much finer than the data.")
+    gi, tcol = getfield(p, :series), _column(t, tm, :fill_gaps)
+    count = Int(count)
+    nout = nrow(p) + count
+    pos, src, newpos = Vector{Int}(undef, nrow(p)), Vector{Int}(undef, nout),
+        Vector{Int}(undef, count)
+    newt = Vector{nonmissingtype(eltype(tcol))}(undef, count)
+    _fillpos!(pos, src, newpos, newt, ks, gi, tcol, step, p)
+    out = AbstractVector[]
+    for (j, n) in enumerate(names)
+        push!(out, n in ids ? _gather(cols[j], src) :
+            n == tm ? _putnew!(_gather(cols[j], src), newpos, newt) :
+            _fillcol(cols[j], types[j], pos, nout, get(fill, n, missing)))
+    end
+    PanelTable(_newtable(copy(names), out), ids, tm, GroupIndex(gi.codes[src], gi.ngroups))
+end
+
+_fillgaps(gp::GroupedTable{PanelTable}, step, fill) = _argerror(:fill_gaps,
+    "new rows would belong to no group", Text("a grouped panel"),
+    "Call ungroup first, and group_by again afterwards.")
+_fillgaps(x, step, fill) = _notpanel(:fill_gaps, x)
+
+"""
+    fill_gaps(p; step, fill = (;))
+    fill_gaps(; step, fill = (;))
+
+The panel `p` with a row for every point of the regular grid that a series skips. `step` is
+required and the grid is the one of [`has_gaps`](@ref): each series runs from its own first
+time to its own last, at `t0 + k * step`. A new row has the id of its series and the time of
+the grid point; every other column is `missing`, or the value that `fill` gives for it, a
+`NamedTuple` such as `(x = 0,)`. A fill value joins the column's element type by the combine
+rule of the design (an `Int` fill in a `Float64` column stays `Float64`; a `Float64` fill in
+an `Int` column makes the column `Float64`; text with numbers is an error), and a column
+without a fill value gets `Union{Missing,T}`. A fill for an id or time column, or for a
+column that does not exist, is an error. If nothing is missing the panel is returned as it
+is, with its types unchanged. A time that is not on the grid is an error (see
+[`has_gaps`](@ref)), and so is a step that keeps a grid time out of the time column's type
+(`1.5` for `Int` times, or a `Float64` grid point that a `Float32` column cannot hold
+exactly). A step below the precision of the times is an error too, and for a time of day
+the step must be less than one day: use `DateTime` for longer steps and for series that
+cross days. A grouped panel is refused: its new rows would have no group. The second form
+returns a function of a panel, for use with `|>`.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> p = PanelTable((s = ["a", "a", "a"], t = [1, 2, 4], x = [1.0, 2.0, 4.0]);
+                      id = :s, time = :t);
+
+julia> r = fill_gaps(p; step = 1, fill = (x = 0.0,));
+
+julia> r.t, r.x
+([1, 2, 3, 4], [1.0, 2.0, 0.0, 4.0])
+```
+"""
+fill_gaps(x; step = nothing, fill = (;)) =
+    _fillgaps(_table(x, :fill_gaps), _stepkw(:fill_gaps, step), _checkfill(fill))
+function fill_gaps(; step = nothing, fill = (;))
+    s, f = _stepkw(:fill_gaps, step), _checkfill(fill)
+    x -> fill_gaps(x; step = s, fill = f)
+end
+"""
+    @fill_gaps(p; step, fill = (;))
+    p |> @fill_gaps(; step, fill = (;))
+
+[`fill_gaps`](@ref). The keyword values (`step`, `fill`) are ordinary Julia expressions,
+never column names, so the macro only adds the pipe form and the table-first rule of the
+other macros.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> p = PanelTable((s = ["a", "a"], t = [1, 3]); id = :s, time = :t);
+
+julia> @fill_gaps(p; step = 1).t
+3-element Vector{Int64}:
+ 1
+ 2
+ 3
+```
+"""
+macro fill_gaps(args...) _expand(:fill_gaps, args) end

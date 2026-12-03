@@ -20,6 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and a `select`, `distinct` or `mutate` that would drop or change the id or time
   columns, are errors that name the fix; `slice*` return the rows in panel order and
   refuse a repeated row.
+- `has_gaps(p; step)`, `fill_gaps(p; step, fill)` and `@fill_gaps` for panels: the regular
+  grid of a series is `t0 + k * step` (`Day(1)` and `Month(1)` work, a month-end series
+  starting on a 31st has no false gaps), a time off the grid is an error, `fill` values
+  join the column types by the combine rule, and every other column becomes `missing` in
+  the new rows. A step below the precision of the times, or a time of day that wraps at
+  midnight, is an error; the step of a time of day must be less than a day (use
+  `DateTime` for longer steps).
 - Vector helpers for `mutate`, `where` and `summarize`: `lag` and `lead` (`k`, `default`;
   a negative `k` is an error, the result type follows the combine rule), `row_number`,
   `min_rank`, `dense_rank`, `percent_rank`, `cume_dist` and `ntile` (`missing` stays

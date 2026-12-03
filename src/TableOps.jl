@@ -13,14 +13,14 @@ export each
 export select, rename, relocate, pull, mutate
 export @select, @rename, @relocate, @pull, @mutate, @where, @arrange, @distinct, @slice,
     @slice_head, @slice_tail, @slice_min, @slice_max, @slice_sample, @group_by, @ungroup,
-    @summarize, @summarise, @tally
+    @summarize, @summarise, @tally, @fill_gaps
 export where, arrange, desc, distinct
 export slice, slice_head, slice_tail, slice_min, slice_max, slice_sample
 export GroupedTable, group_by, ungroup
 export summarize, summarise, grouped_reduce, n_distinct, tally
 export lag, lead, row_number, min_rank, dense_rank, percent_rank, cume_dist, ntile
 export between, case_when, window_function, across
-export PanelTable, panel_id, panel_time, nseries, series_ids
+export PanelTable, panel_id, panel_time, nseries, series_ids, has_gaps, fill_gaps
 
 include("errors.jl")
 include("table.jl")

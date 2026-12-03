@@ -668,10 +668,29 @@ p |> group_by(:region) |> summarize(sales = sum(sales))   # new panel, id = :reg
   through `p.col[i] = …`) leaves its series index stale; change them with `mutate`, or
   call `copy` first.
 - **Gaps** are explicit: `has_gaps(p; step)` and `fill_gaps(p; step, fill)`.
-  `step` is given by the user (`Day(1)`, `Month(1)`, `1`). The regular grid of a
-  series is `t0 + k * step` for `k = 0, 1, …` (not repeated `+`, which would
-  drift on month ends); only `+`, `*` with an integer and `isless` are used, so
-  `Dates` is not a dependency.
+  `step` is required and given by the user (`Day(1)`, `Month(1)`, `1`); it must move time
+  forward and be of the time's own kind (`Day(1)` is no step for numbers). The regular
+  grid of a series is `t0 + k * step` for `k = 0, 1, …`, from the series's own first
+  time to its own last (not repeated `+`, which would drift on month ends); only `+`, `*`
+  with an integer, `isless` and `isequal` are used, so `Dates` is not a dependency
+  (integer times and steps are added in `Int128`, so nothing wraps, and the rows to add
+  are counted in `Int128`). Consecutive grid points must strictly increase: a step below
+  the precision of float times (a float step must be at least twice the spacing of the
+  floats at the times of the series: `1.25` is too small at `1e16`) or a time of day that
+  wraps at midnight is an error; for a time of day (`Time`) the step must be less than
+  one day, and `DateTime` serves longer steps and series that cross days. A grid time
+  that its column's type holds only by rounding (`Float32`) is an error too. A time that
+  is not on the grid is an error, because no step describes the series *(own choice;
+  tsibble guesses one interval for the whole table)*: a month-end series is on the grid
+  of `Month(1)` only if it starts on a 31st (or store the first day of each month), and
+  floats with a fractional step have rounding error.
+  `has_gaps` gives one `Bool` for the panel. `fill_gaps` adds a row for every missing
+  grid point, with the id of its series, the grid time and `missing` elsewhere, or the
+  value that `fill = (x = 0,)` gives, joined to the column's type by the combine rule;
+  a fill for an id or time column or an unknown column is an error (tsibble ignores the
+  key and index); a column without a fill value becomes `Union{Missing,T}`; if nothing is
+  missing the panel is returned unchanged. A grouped panel is refused, as its new rows
+  would have no group. The rows to add are limited by the memory of the machine.
 - **An ungrouped panel runs the specs of `mutate` and `where` per series**, as if grouped
   by its id, in time order: `lag`, `cumsum`, rolling windows and any function a user
   writes see one series at a time and never cross series (tsibble does not: its `lag`

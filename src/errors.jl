@@ -6,7 +6,7 @@ end
 _fmt_value(t::Text) = t.content
 
 _values(n::Int) = "$n value$(n == 1 ? "" : "s")"
-_rows(n::Int) = "$n row$(n == 1 ? "" : "s")"
+_rows(n::Integer) = "$n row$(n == 1 ? "" : "s")"
 
 function _argerror(verb::Symbol, what::String, value, fix::String)
     throw(ArgumentError("$verb: $what. Got $(_fmt_value(value)). $fix"))

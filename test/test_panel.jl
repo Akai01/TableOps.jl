@@ -1339,3 +1339,534 @@ end
     @test @mutate(G, d = x .+ only(map(Base.identity, [Base.MathConstants.e]))).d ≈
         [1.0, 2, 3, 10, 20, 30] .+ ℯ
 end
+dg = (s = ["a", "a", "a", "b", "b"], t = [1, 2, 5, 3, 6], x = [1.0, 2.0, 5.0, 3.0, 6.0],
+      k = ["p", "q", "r", "s", "u"], n = [1, 2, 5, 3, 6])
+pg = PanelTable(dg; id = :s, time = :t)
+const OFFBASE = "Every time of a series must be its first time plus a whole number of " *
+    "steps: check step, or move the times onto the grid first."
+const OFFFIX = OFFBASE * " A month-end series is " *
+    "on the grid of Month(1) only if it starts on a 31st: start it there, or store " *
+    "the first day of each month."
+
+const OFFFLOAT = "Every time of a series must be its first time plus a whole number " *
+    "of steps: check step, or move the times onto the grid first. A float step such " *
+    "as 0.1 has rounding error: use integer times, for example tenths as integers."
+
+@testset "has_gaps" begin
+    @test has_gaps(pg; step = 1) === true
+    @test has_gaps(; step = 1)(pg) === true && (pg |> has_gaps(step = 1)) === true
+    @test has_gaps(where(pg, :s => each(==("b"))); step = 3) === false     # 3, 6
+    @test has_gaps(where(pg, :s => each(==("b"))); step = 1) === true
+    @test has_gaps(PanelTable((s = ["a", "a"], t = [1, 2]); id = :s,
+        time = :t); step = 1) === false
+    # a grouped panel
+    @test has_gaps(group_by(pg, :s); step = 1) === true
+    # no rows, one row, one series with no id
+    @test has_gaps(PanelTable((t = Int[],); time = :t); step = 1) === false
+    @test has_gaps(PanelTable((t = [7],); time = :t); step = 1) === false
+    @test has_gaps(PanelTable((t = [3, 1, 2],); time = :t); step = 1) === false
+    @test has_gaps(PanelTable((t = [3, 1, 5],); time = :t); step = 2) === false
+    # the steps of other kinds of time
+    @test has_gaps(PanelTable((t = [0.5, 1.5, 3.5],); time = :t); step = 1.0) === true
+    @test has_gaps(PanelTable((t = [0.5, 1.5, 2.5],); time = :t); step = 1) === false
+    @test has_gaps(PanelTable((t = [0.0, 0.5, 1.0],); time = :t); step = 0.5) === false
+    @test has_gaps(PanelTable((t = [1//2, 1, 3//2],); time = :t); step = 1//2) === false
+    @test has_gaps(PanelTable((t = UInt8[1, 2, 255],); time = :t); step = 1) === true
+    @test has_gaps(PanelTable((t = Int8[-128, 127],); time = :t); step = 255) === false
+    @test has_gaps(PanelTable((t = [1, 10^15],); time = :t); step = 1) === true
+    @test has_gaps(PanelTable((t = [0,
+        typemax(Int)],); time = :t); step = typemax(Int)) === false
+    @test has_gaps(PanelTable((t = um(Int)[1, 3],); time = :t); step = 1) === true
+    D, d = Dates, Dates.Date(2020, 1, 31)
+    day = PanelTable((t = [d, d + D.Day(1), d + D.Day(3)],); time = :t)
+    @test has_gaps(day; step = D.Day(1)) === true &&
+        has_gaps(day; step = D.Day(1) * 1) === true
+    @test has_gaps(PanelTable((t = [d, d + D.Day(7),
+        d + D.Day(14)],); time = :t); step = D.Week(1)) === false
+    @test has_gaps(PanelTable((t = [d, d + D.Day(7),
+        d + D.Day(14)],); time = :t); step = D.Day(7)) === false
+    # month ends: t0 + k * step, so no false gaps
+    me = [D.Date(2020, 1, 31), D.Date(2020, 2, 29), D.Date(2020, 3, 31), D.Date(2020, 4,
+        30)]
+    @test has_gaps(PanelTable((t = me,); time = :t); step = D.Month(1)) === false
+    @test has_gaps(PanelTable((t = me[[1, 2, 4]],); time = :t); step = D.Month(1)) === true
+    @test has_gaps(PanelTable((t = [D.Date(2020, 1, 31), D.Date(2021, 1,
+        31)],); time = :t); step = D.Year(1)) === false
+    @test has_gaps(PanelTable((t = [D.Date(2020, 2, 29), D.Date(2024, 2,
+        29)],); time = :t); step = D.Year(1)) === true
+    h = D.DateTime(2020, 1, 1)
+    @test has_gaps(PanelTable((t = [h, h + D.Hour(1),
+        h + D.Hour(2)],); time = :t); step = D.Hour(1)) === false
+    @test has_gaps(PanelTable((t = [h,
+        h + D.Hour(2)],); time = :t); step = D.Minute(30)) === true
+    # an unsorted input is sorted first
+    @test has_gaps(PanelTable((t = [3, 1, 2, 5],); time = :t); step = 1) === true
+    # errors
+    @test msg(() -> has_gaps(pg)) == "has_gaps: step is required. Got no step. Write " *
+        "has_gaps(p; step = 1), or step = Day(1) for dates."
+    @test msg(() -> has_gaps(; step = nothing)) == msg(() -> has_gaps(pg))
+    for st in (0, -1, 0.0, -0.5)
+        @test msg(() -> has_gaps(pg; step = st)) == "has_gaps: step must move time " *
+            "forward. Got $st. Use a positive step such as 1 or Day(1)."
+    end
+    @test msg(() -> has_gaps(pg; step = NaN)) == "has_gaps: step must move time forward. " *
+        "Got NaN. Use a positive step such as 1 or Day(1)."
+    @test msg(() -> has_gaps(pg; step = Inf)) == "has_gaps: step must move time forward. " *
+        "Got Inf. Use a positive step such as 1 or Day(1)."
+    @test msg(() -> has_gaps(day; step = D.Day(0))) == "has_gaps: step must move time " *
+        "forward. Got 0 days. Use a positive step such as 1 or Day(1)."
+    @test msg(() -> has_gaps(day; step = D.Day(-1))) == "has_gaps: step must move time " *
+        "forward. Got -1 day. Use a positive step such as 1 or Day(1)."
+    @test msg(() -> has_gaps(pg; step = "a")) == "has_gaps: step cannot be added to the " *
+        "time column. Got \"a\" of type String for times of type Int64. Use a step of " *
+        "the time's own kind: a number for numbers, Day(1) or Month(1) for dates."
+    @test msg(() -> has_gaps(pg; step = D.Day(1))) == "has_gaps: step cannot be added to " *
+        "the time column. Got 1 day of type $(D.Day) for times of type Int64. Use a step " *
+        "of the time's own kind: a number for numbers, Day(1) or Month(1) for dates."
+    @test msg(() -> has_gaps(day; step = 1)) == "has_gaps: step cannot be added to the " *
+        "time column. Got 1 of type Int64 for times of type " *
+            "$(Dates.Date). Use a step of the time's own kind: a " *
+        "number for numbers, Day(1) or Month(1) for dates."
+    # a time between two grid points
+    @test msg(() -> has_gaps(pg; step = 3)) == "has_gaps: a time is not on the grid of " *
+        "its series. Got t = 2 in the series s = \"a\", the grid is 1 + k * 3. " * OFFBASE
+    @test msg(() -> has_gaps(PanelTable((t = [0.0, 0.1, 0.3],); time = :t); step = 0.1)) ==
+        "has_gaps: a time is not on the grid of its series. Got t = 0.3, the grid is " *
+        "0.0 + k * 0.1. " * OFFFLOAT
+    fe = [D.Date(2021, 2, 28), D.Date(2021, 3, 31)]           # starts on a short month
+    @test msg(() -> has_gaps(PanelTable((t = fe,); time = :t); step = D.Month(1))) ==
+        "has_gaps: a time is not on the grid of its series. Got t = 2021-03-31, the grid " *
+        "is 2021-02-28 + k * 1 month. " * OFFFIX
+    @test msg(() -> has_gaps(Table(; a = [1]); step = 1)) == "has_gaps: needs a " *
+        "PanelTable. Got Table. Make one with PanelTable(t; id = :store, time = :date)."
+    @test msg(() -> has_gaps(3; step = 1)) == "has_gaps: input is not a Tables.jl " *
+        "table. Got Int64. Pass a NamedTuple of vectors, a vector of NamedTuples or " *
+        "another Tables.jl table; collect a generator first: Table(collect(x))."
+end
+
+@testset "fill_gaps" begin
+    r = check_forms_agree(fill_gaps, pg; step = 1)
+    @test r isa PanelTable && names(r) == [:s, :t, :x, :k, :n]
+    @test r.s == ["a", "a", "a", "a", "a", "b", "b", "b", "b"]
+    @test r.t == [1, 2, 3, 4, 5, 3, 4, 5, 6]
+    @test isequal(r.x, [1.0, 2.0, missing, missing, 5.0, 3.0, missing, missing, 6.0])
+    @test isequal(r.k, ["p", "q", missing, missing, "r", "s", missing, missing, "u"])
+    @test isequal(r.n, [1, 2, missing, missing, 5, 3, missing, missing, 6])
+    @test eltype(r.s) == String && eltype(r.t) == Int && eltype(r.x) == um(Float64)
+    @test eltype(r.k) == um(String) && eltype(r.n) == um(Int)
+    @test gf(r, :id) == [:s] && gf(r, :time) == :t &&
+        ser(r).codes == [1, 1, 1, 1, 1, 2, 2, 2, 2]
+    @test ser(r).starts == [1, 6, 10] && nseries(r) == 2 && !has_gaps(r; step = 1)
+    @test pg.t == [1, 2, 5, 3, 6]                                   # the input is unchanged
+    # values to fill
+    r = fill_gaps(pg; step = 1, fill = (x = 0.0, k = "none", n = 0))
+    @test r.x == [1.0, 2.0, 0.0, 0.0, 5.0, 3.0, 0.0, 0.0, 6.0] && eltype(r.x) == Float64
+    @test r.k == ["p", "q", "none", "none", "r", "s", "none", "none", "u"] &&
+        eltype(r.k) == String
+    @test r.n == [1, 2, 0, 0, 5, 3, 0, 0, 6] && eltype(r.n) == Int
+    r = fill_gaps(pg; step = 1, fill = (x = 0,))                    # Int joins Float64
+    @test eltype(r.x) == Float64 && r.x[3] == 0.0 && eltype(r.n) == um(Int)
+    # Float64 widens an Int column
+    r = fill_gaps(pg; step = 1, fill = (n = 0.5,))
+    @test eltype(r.n) == Float64 && r.n == [1.0, 2.0, 0.5, 0.5, 5.0, 3.0, 0.5, 0.5, 6.0]
+    r = fill_gaps(pg; step = 1, fill = (n = missing,))
+    @test eltype(r.n) == um(Int) && isequal(r.n[3], missing)
+    r = fill_gaps(pg; step = 1, fill = (n = Int8(0),))
+    @test eltype(r.n) == Int
+    pm2 = PanelTable((s = ["a", "a"], t = [1, 3], x = um(Int)[1, missing]); id = :s,
+        time = :t)
+    # a nullable column stays so
+    r = fill_gaps(pm2; step = 1, fill = (x = 7,))
+    @test isequal(r.x, [1, 7, missing]) && eltype(r.x) == um(Int)
+    # no gap: the panel itself
+    full = PanelTable((s = ["a", "a"], t = [1, 2], x = [1, 2]); id = :s, time = :t)
+    @test fill_gaps(full; step = 1) === full &&
+        fill_gaps(full; step = 1, fill = (x = 0.5,)) === full
+    # one series with no id, no rows, one row
+    p0 = PanelTable((t = [4, 1, 2], x = [40, 10, 20]); time = :t)
+    r = fill_gaps(p0; step = 1)
+    @test r.t == [1, 2, 3, 4] && isequal(r.x, [10, 20, missing, 40]) &&
+        gf(r, :id) == Symbol[]
+    @test ser(r).starts == [1, 5]
+    pe = PanelTable((s = String[], t = Int[], x = Float64[]); id = :s, time = :t)
+    @test fill_gaps(pe; step = 1) === pe
+    p1 = PanelTable((s = ["a"], t = [5], x = [1.0]); id = :s, time = :t)
+    @test fill_gaps(p1; step = 1) === p1
+    # two id columns and an id column with several types
+    p2 = PanelTable((a = [1, 1, 2, 2], b = ["x", "x", "y", "y"], t = [1, 3, 10, 12],
+        v = 1:4);
+        id = [:a, :b], time = :t)
+    r = fill_gaps(p2; step = 1)
+    @test r.t == [1, 2, 3, 10, 11, 12] && r.a == [1, 1, 1, 2, 2, 2] &&
+        r.b == ["x", "x", "x", "y", "y", "y"]
+    @test isequal(r.v, [1, missing, 2, 3, missing, 4])
+    @test fill_gaps(p2; step = 2).t == [1, 3, 10, 12]
+    # Dates, month ends, other types of time and step
+    D, d = Dates, Dates.Date(2020, 1, 1)
+    pdt = PanelTable((s = ["a", "a", "a"], t = [d, d + D.Day(1), d + D.Day(4)], x = [1, 2,
+        3]);
+        id = :s, time = :t)
+    r = fill_gaps(pdt; step = D.Day(1))
+    @test r.t == [d + D.Day(k) for k in 0:4] && isequal(r.x, [1, 2, missing, missing, 3])
+    @test eltype(r.t) == D.Date
+    me = [D.Date(2020, 1, 31), D.Date(2020, 2, 29), D.Date(2020, 5, 31)]
+    r = fill_gaps(PanelTable((t = me, x = [1, 2, 3]); time = :t); step = D.Month(1))
+    @test r.t == [D.Date(2020, 1, 31), D.Date(2020, 2, 29), D.Date(2020, 3, 31),
+        D.Date(2020, 4, 30), D.Date(2020, 5, 31)]
+    h = D.DateTime(2020, 1, 1)
+    r = fill_gaps(PanelTable((t = [h, h + D.Hour(3)],); time = :t); step = D.Hour(1))
+    @test r.t == [h + D.Hour(k) for k in 0:3] && eltype(r.t) == D.DateTime
+    r = fill_gaps(PanelTable((t = [0.5, 1.5, 3.5], x = [1, 2, 3]); time = :t); step = 1.0)
+    @test r.t == [0.5, 1.5, 2.5, 3.5] && eltype(r.t) == Float64
+    r = fill_gaps(PanelTable((t = [1//2, 3//2], x = [1, 2]); time = :t); step = 1//4)
+    @test r.t == [1//2, 3//4, 1, 5//4, 3//2]
+    r = fill_gaps(PanelTable((t = UInt8[1, 199], x = [1, 2]); time = :t); step = 99)
+    @test r.t == UInt8[1, 100, 199] && eltype(r.t) == UInt8
+    r = fill_gaps(PanelTable((t = UInt8[1, 4], x = [1, 2]); time = :t); step = 1)
+    @test r.t == UInt8[1, 2, 3, 4] && eltype(r.t) == UInt8
+    r = fill_gaps(PanelTable((t = Int8[-128, -126], x = [1, 2]); time = :t); step = Int8(1))
+    @test r.t == Int8[-128, -127, -126] && eltype(r.t) == Int8
+    r = fill_gaps(PanelTable((t = um(Int)[1, 3], x = [1, 2]); time = :t); step = 1)
+    @test r.t == [1, 2, 3] && eltype(r.t) == um(Int)
+    # a lag over a filled panel is a lag in time
+    r = mutate(fill_gaps(pg; step = 1); prev = :x => lag)
+    @test isequal(r.prev, [missing, 1.0, 2.0, missing, missing, missing, 3.0, missing,
+        missing])
+    # errors
+    @test msg(() -> fill_gaps(pg)) == "fill_gaps: step is required. Got no step. Write " *
+        "fill_gaps(p; step = 1), or step = Day(1) for dates."
+    @test msg(() -> fill_gaps(; fill = (x = 0,))) == msg(() -> fill_gaps(pg))
+    @test msg(() -> fill_gaps(pg; step = 0)) == "fill_gaps: step must move time forward. " *
+        "Got 0. Use a positive step such as 1 or Day(1)."
+    @test msg(() -> fill_gaps(pg; step = 3)) == "fill_gaps: a time is not on the grid of " *
+        "its series. Got t = 2 in the series s = \"a\", the grid is 1 + k * 3. " * OFFBASE
+    @test msg(() -> fill_gaps(pg; step = 1, fill = (s = "z",))) == "fill_gaps: a fill " *
+        "value for an id or time column. Got :s. New rows take the id of their series " *
+        "and a time of the grid; leave s out of fill."
+    @test msg(() -> fill_gaps(pg; step = 1, fill = (t = 0,))) == "fill_gaps: a fill " *
+        "value for an id or time column. Got :t. New rows take the id of their series " *
+        "and a time of the grid; leave t out of fill."
+    @test msg(() -> fill_gaps(pg; step = 1, fill = (zz = 0,))) == "fill_gaps: column " *
+        "not found. Got :zz. Available columns: :s, :t, :x, :k, :n."
+    @test msg(() -> fill_gaps(pg; step = 1, fill = (k = 0,))) == "fill_gaps: a fill " *
+        "value does not fit its column. Got k holds String, the value 0 has type " *
+        "Int64. Give a value of the column's type; numbers combine, other types do not."
+    @test msg(() -> fill_gaps(pg; step = 1, fill = (n = "a",))) == "fill_gaps: a fill " *
+        "value does not fit its column. Got n holds Int64, the value \"a\" has type " *
+        "String. " *
+        "Give a value of the column's type; numbers combine, other types do not."
+    @test msg(() -> fill_gaps(pg; step = 1, fill = (n = true,))) == "fill_gaps: a fill " *
+        "value does not fit its column. Got n holds Int64, the value true has type " *
+        "Bool. " *
+        "Give a value of the column's type; numbers combine, other types do not."
+    @test msg(() -> fill_gaps(pg; step = 1, fill = (x = 2^60 + 1,))) == "fill_gaps: an " *
+        "integer fill value has no exact Float64 value. Got x holds Float64, the fill " *
+        "value 1152921504606846977 is not exact in Float64. Give a Float64 fill value, " *
+        "or an integer up to 2^53."
+    @test msg(() -> fill_gaps(pg; step = 1, fill = (x = [1, 2],))) == "fill_gaps: a fill " *
+        "value must be one value. Got x = [1, 2]. Give one value, for example x = 0."
+    @test msg(() -> fill_gaps(pg; step = 1, fill = (x = nothing,))) == "fill_gaps: a " *
+        "fill value cannot be nothing. Got x = nothing. Use missing to leave the rows " *
+        "empty, or leave x out of fill."
+    @test msg(() -> fill_gaps(pg; step = 1, fill = (x = (1, 2),))) ==
+        "fill_gaps: a fill value must be one value. Got x = (1, 2). Give one value, " *
+        "for example x = 0."
+    @test msg(() -> fill_gaps(pg; step = 1, fill = [:x => 0])) == "fill_gaps: fill must " *
+        "be a NamedTuple. Got [:x => 0]. Write fill = (x = 0, label = \"none\"), or " *
+            "leave " *
+        "it out for missing."
+    @test msg(() -> fill_gaps(Table(; a = [1]); step = 1)) == "fill_gaps: needs a " *
+        "PanelTable. Got Table. Make one with PanelTable(t; id = :store, time = :date)."
+    @test msg(() -> fill_gaps(group_by(pg, :s); step = 1)) == "fill_gaps: new rows " *
+        "would belong to no group. Got a grouped panel. Call ungroup first, and group_by " *
+        "again afterwards."
+    @test msg(() -> fill_gaps(PanelTable((t = [3, 6],); time = :t); step = 1.5)) ==
+        "fill_gaps: a grid time is not a value of the time column. Got 4.5, not of " *
+        "type Int64. Use a step that keeps the times in the type of the column."
+    @test msg(() -> fill_gaps(PanelTable((t = [1, 10^15], x = [1,
+        2]); time = :t); step = 1)) ==
+        "fill_gaps: too many rows would be added. Got 999999999999998 rows to add to 2 " *
+        "rows. Check step: the grid is much finer than the data."
+    @test msg(() -> fill_gaps(PanelTable((t = [1, 3, 4],); time = :t); step = 1:2)) ==
+        "fill_gaps: step cannot be added to the time column. Got 1:2 of type " *
+        "UnitRange{Int64} for times of type " *
+        "Int64. Use a step of the time's own kind: a number for numbers, Day(1) or " *
+        "Month(1) for dates."
+    check_panel_unchanged(p -> fill_gaps(p; step = 1, fill = (x = 0.0,)), pg)
+    check_concrete_eltypes(fill_gaps(pg; step = 1))
+    @test @inferred(TableOps._fillcol([1, 2], um(Int), [1, 3], 3,
+        missing)) isa Vector{um(Int)}
+    @test isequal(TableOps._fillcol([1, 2], um(Int), [1, 3], 3, missing), [1, missing, 2])
+end
+
+@testset "fill_gaps against a reference" begin
+    rng = StableRNG(13)
+    for trial in 1:15
+        ns = Base.rand(rng, 1:5)
+        sid, tm, xs = String[], Int[], Float64[]
+        for k in 1:ns
+            t0 = Base.rand(rng, -5:5)
+            present = [t0 + j for j in 0:Base.rand(rng, 0:12) if j == 0 ||
+                Base.rand(rng) < 0.6]
+            for t in present
+                push!(sid, "s$k"); push!(tm, t); push!(xs, Base.rand(rng))
+            end
+        end
+        p = PanelTable((s = sid, t = tm, x = xs); id = :s, time = :t)
+        r = fill_gaps(p; step = 1)
+        ref = Dict((sid[i], tm[i]) => xs[i] for i in eachindex(sid))
+        rows = Tuple{String,Int}[]
+        for s in sort(unique(sid))
+            ts = tm[sid .== s]
+            append!(rows, [(s, t) for t in minimum(ts):maximum(ts)])
+        end
+        @test [(r.s[i], r.t[i]) for i in 1:nrow(r)] == rows
+        @test all(i -> isequal(r.x[i], get(ref, (r.s[i], r.t[i]), missing)), 1:nrow(r))
+        @test has_gaps(p; step = 1) == (length(rows) > length(sid))
+        @test !has_gaps(r; step = 1) && ser(r).codes == TableOps._series(pt(r), [:s]).codes
+        @test (r === p) == !has_gaps(p; step = 1)
+    end
+end
+@testset "@fill_gaps" begin
+    y = @check_macro(fill_gaps(pg; step = 1), @fill_gaps(pg; step = 1))
+    @test y isa PanelTable && nrow(y) == 9
+    @check_macro(fill_gaps(pg; step = 1, fill = (x = 0.0,)),
+        @fill_gaps(pg; step = 1, fill = (x = 0.0,)))
+    st, fl = 1, (n = 0,)
+    @check_macro(fill_gaps(pg; step = 1, fill = (n = 0,)), @fill_gaps(pg; step = st,
+        fill = fl))
+    @test isequal(pg |> @fill_gaps(step = 1), fill_gaps(pg; step = 1))
+    @test isequal(@fill_gaps(PanelTable(dg; id = :s, time = :t); step = 1),
+        fill_gaps(pg; step = 1))
+    # a fill_gaps call is the table of @where
+    r = @where(fill_gaps(pg; step = 1), t > 4)
+    @test r isa PanelTable && r.t == [5, 5, 6]
+    @test @mutate(fill_gaps(pg; step = 1), prev = lag(x)) isa PanelTable
+    @test msg(() -> @fill_gaps(pg)) == "fill_gaps: step is required. Got no step. Write " *
+        "fill_gaps(p; step = 1), or step = Day(1) for dates."
+    @test msg(() -> @fill_gaps(Table(; a = [1]); step = 1)) == "fill_gaps: needs a " *
+        "PanelTable. Got Table. Make one with PanelTable(t; id = :store, time = :date)."
+end
+
+struct Hop
+    n::Int
+end
+Base.:*(k::Int, h::Hop) = Hop(k * h.n)
+Base.:+(t::Int, h::Hop) = t + h.n
+
+@testset "gaps: overflow, precision and wrap" begin
+    D = Dates
+    h0 = D.DateTime(2020, 1, 1)
+    # the gap count of all series together does not overflow
+    big = PanelTable((s = [1, 1, 2, 2, 3, 3], t = [0, 2^62, 0, 2^62, 0, 2^62]);
+        id = :s, time = :t)
+    @test has_gaps(big; step = 1) === true
+    five = PanelTable((s = repeat(1:5, inner = 2), t = repeat([0, 2^61], 5)); id = :s,
+        time = :t)
+    @test has_gaps(five; step = 1) === true
+    @test msg(() -> fill_gaps(big; step = 1)) == "fill_gaps: too many rows would be " *
+        "added. Got 13835058055282163709 rows to add to 6 rows. Check step: the grid " *
+        "is much finer than the data."
+    @test msg(() -> fill_gaps(five; step = 1)) == "fill_gaps: too many rows would be " *
+        "added. Got 11529215046068469755 rows to add to 10 rows. Check step: the grid is " *
+        "much finer than the data."
+    # grid points that round together are refused
+    PREC = " is below the precision of the times, or the times wrap around"
+    FIX = ". Use a larger step, or integer times (tenths as integers, not 0.1). A time " *
+        "of day wraps at midnight and its step must be under a day: use DateTime for a " *
+        "longer step or a series that crosses days."
+    pf = PanelTable((t = [1e16, 1e16 + 2, 1e16 + 4],); time = :t)
+    for verb in (has_gaps, fill_gaps)
+        @test msg(() -> verb(pf; step = 1.25)) == "$(nameof(verb)): step" * PREC *
+            ". Got t = 1.0000000000000004e16, step = 1.25" * FIX
+    end
+    @test msg(() -> fill_gaps(PanelTable((t = [1e16, 1e16 + 6],); time = :t);
+        step = 1.5)) == "fill_gaps: step" * PREC * ". Got t = 1.0000000000000006e16, " *
+        "step = 1.5" * FIX
+    @test msg(() -> has_gaps(PanelTable((s = ["a", "a", "b", "b"],
+        t = [1.0, 2.0, 1e16, 1e16 + 2]); id = :s, time = :t); step = 0.5)) ==
+        "has_gaps: step" * PREC * ". Got t = 1.0000000000000002e16 in the series s = " *
+        "\"b\", step = 0.5" * FIX
+    @test msg(() -> fill_gaps(PanelTable((t = Float32[2^24, 2^24 + 4],); time = :t);
+        step = 1.0)) == "fill_gaps: a grid time is not a value of the time column. Got " *
+        "1.6777217e7, not of type Float32. Use a step that keeps the times in the type " *
+        "of the column."
+    r = fill_gaps(PanelTable((t = [1e16, 1e16 + 8],); time = :t); step = 4.0)
+    @test r.t == [1e16, 1e16 + 4, 1e16 + 8]
+    # a time of day wraps at midnight
+    # a probe past midnight is no error: the series itself stays in one day
+    oneday = PanelTable((t = [D.Time(0), D.Time(23)], x = [1, 2]); time = :t)
+    @test has_gaps(oneday; step = D.Minute(1)) === true
+    r = fill_gaps(oneday; step = D.Minute(1))
+    @test nrow(r) == 1381 && r.t == [D.Time(0) + D.Minute(k) for k in 0:1380] &&
+        r.t[end] == D.Time(23) && r.x[[1, end]] == [1, 2]
+    # a time past the last grid point of the day is off the grid
+    wrap = PanelTable((t = [D.Time(22), D.Time(23, 30)],); time = :t)
+    for verb in (has_gaps, fill_gaps)
+        @test msg(() -> verb(wrap; step = D.Hour(1))) == "$(nameof(verb)): a time is " *
+            "not on the grid of its series. Got t = 23:30:00, the grid is 22:00:00 + k " *
+            "* 1 hour. " * OFFBASE * " A month-end series is on the grid of Month(1) " *
+            "only if it starts on a 31st: start it there, or store the first day of " *
+            "each month."
+    end
+    # a doubling probe past the target (Int) still finds the grid index
+    @test all(k -> TableOps._gridfind(:has_gaps, 0, 3, 3k, 0, 0) == k, 1:300)
+    @test all(k -> TableOps._gridfind(:has_gaps, 0, 3, 3k + 1, 0, 0) == 0, 1:300)
+    @test has_gaps(PanelTable((t = [0, 1000],); time = :t); step = 1) === true
+    @test fill_gaps(PanelTable((t = [0, 1000],); time = :t); step = 1).t == collect(0:1000)
+    short = PanelTable((t = [D.Time(0), D.Time(0, 3)], x = [1, 2]); time = :t)
+    @test has_gaps(short; step = D.Minute(1)) === true
+    @test fill_gaps(short; step = D.Minute(1)).t ==
+        [D.Time(0), D.Time(0, 1), D.Time(0, 2), D.Time(0, 3)]
+    # a fill value is one value of the column's type
+    ONE = "Got x = %s. Give one value, for example x = 0."
+    @test msg(() -> fill_gaps(pg; step = 1, fill = (x = (1, 2),))) ==
+        "fill_gaps: a fill value must be one value. " * replace(ONE, "%s" => "(1, 2)")
+    @test msg(() -> fill_gaps(pg; step = 1, fill = (x = Table(a = [1]),))) ==
+        "fill_gaps: a fill value must be one value. " * replace(ONE, "%s" =>
+        TableOps._fmt_value(Table(a = [1])))
+    @test msg(() -> fill_gaps(pg; step = 1, fill = (x = nothing,))) ==
+        "fill_gaps: a fill value cannot be nothing. Got x = nothing. Use missing to " *
+        "leave the rows empty, or leave x out of fill."
+    # a column of only missing takes the fill's type
+    pm = PanelTable((s = ["a", "a"], t = [1, 3], m = [missing, missing]); id = :s,
+        time = :t)
+    r = fill_gaps(pm; step = 1, fill = (m = 0,))
+    @test isequal(r.m, [missing, 0, missing]) && eltype(r.m) == um(Int)
+    r = fill_gaps(pm; step = 1, fill = (m = "z",))
+    @test isequal(r.m, [missing, "z", missing]) && eltype(r.m) == um(String)
+    r = fill_gaps(pm; step = 1)
+    @test isequal(r.m, [missing, missing, missing]) && eltype(r.m) == Missing
+    # the message of an inexact fill value names the fill, not the column
+    @test msg(() -> fill_gaps(pg; step = 1, fill = (x = 2^60 + 1,))) == "fill_gaps: " *
+        "an integer fill value has no exact Float64 value. Got x holds Float64, the " *
+        "fill value 1152921504606846977 is not exact in Float64. Give a Float64 fill " *
+        "value, or an integer up to 2^53."
+    # step is not missing
+    for f in (has_gaps, fill_gaps)
+        STEP = "$(nameof(f)): step cannot be missing. Got missing. Write " *
+            "$(nameof(f))(p; step = 1), or step = Day(1) for dates."
+        @test msg(() -> f(pg; step = missing)) == STEP
+        @test msg(() -> f(; step = missing)) == STEP
+    end
+    # a float step does not hit the times
+    FLOATFIX = "Every time of a series must be its first time plus a whole number of " *
+        "steps: check step, or move the times onto the grid first. A float step such " *
+        "as 0.1 has rounding error: use integer times, for example tenths as integers."
+    @test msg(() -> has_gaps(PanelTable((t = collect(0:0.1:1),); time = :t);
+        step = 0.1)) == "has_gaps: a time is not on the grid of its series. Got t = " *
+        "0.3, the grid is 0.0 + k * 0.1. " * FLOATFIX
+    @test has_gaps(PanelTable((t = [0, 1, 3],); time = :t); step = 1) === true
+    # a positive step that does not advance the first time
+    @test msg(() -> has_gaps(PanelTable((t = [1e16, 1e16 + 2],); time = :t); step = 0.5)) ==
+        "has_gaps: step" * PREC * ". Got t = 1.0000000000000002e16, step = 0.5" * FIX
+    @test msg(() -> has_gaps(pg; step = Inf)) == "has_gaps: step must move time " *
+        "forward. Got Inf. Use a positive step such as 1 or Day(1)."
+    # the outcome does not depend on which series sorts first
+    for ids in (["a", "a", "b"], ["b", "b", "a"])
+        pa = PanelTable((s = ids, t = [D.Time(8), D.Time(10), D.Time(23)]); id = :s,
+            time = :t)
+        @test has_gaps(pa; step = D.Hour(2)) === false
+        @test fill_gaps(pa; step = D.Hour(2)) === pa
+    end
+    for ids in (["a", "a", "b"], ["b", "b", "a"])
+        pa = PanelTable((s = ids, t = [0.0, 2.0, 2.0^53]); id = :s, time = :t)
+        first = ids[1] == "a" ? [0.0, 0.5, 1.0, 1.5, 2.0, 2.0^53] :
+            [2.0^53, 0.0, 0.5, 1.0, 1.5, 2.0]
+        @test has_gaps(pa; step = 0.5) === true
+        @test sort(fill_gaps(pa; step = 0.5).t) == sort(first)
+        @test fill_gaps(pa; step = 0.5).s == (ids[1] == "a" ? ["a", "a", "a", "a", "a",
+            "b"] : ["a", "b", "b", "b", "b", "b"])
+    end
+    # a step beyond the range of the grid index
+    FAR = ". Got 1. Use a larger step."
+    for ts in (Int128[0, 2^62, 2^63], Int128[0, 2^62 + 1], Int128[0, 2^62, typemax(Int)])
+        for verb in (has_gaps, fill_gaps)
+            @test msg(() -> verb(PanelTable((t = ts,); time = :t); step = 1)) ==
+                "$(nameof(verb)): step is far smaller than the time span" * FAR
+        end
+    end
+    # a time of day between the last grid point and midnight is off the grid
+    OFFTIME = OFFBASE * " A month-end series is on the grid of Month(1) only if it " *
+        "starts on a 31st: start it there, or store the first day of each month."
+    @test msg(() -> has_gaps(PanelTable((t = [D.Time(0), D.Time(23, 59, 30)],); time = :t);
+        step = D.Minute(1))) == "has_gaps: a time is not on the grid of its series. " *
+        "Got t = 23:59:30, the grid is 00:00:00 + k * 1 minute. " * OFFTIME
+    @test msg(() -> fill_gaps(PanelTable((t = [D.Time(0), D.Time(23, 58)],); time = :t);
+        step = D.Minute(7))) == "fill_gaps: a time is not on the grid of its series. " *
+        "Got t = 23:58:00, the grid is 00:00:00 + k * 7 minutes. " * OFFTIME
+    # a grid that stalls keeps the precision message
+    @test msg(() -> has_gaps(PanelTable((t = [D.Time(1), D.Time(2)],); time = :t);
+        step = D.Hour(24))) == "has_gaps: step" * PREC * ". Got t = 02:00:00, step = " *
+        "24 hours" * FIX
+    # a grid that falls puts the time between its last point and the wrap
+    @test msg(() -> has_gaps(PanelTable((t = [D.Time(22), D.Time(23)],); time = :t);
+        step = D.Hour(3))) == "has_gaps: a time is not on the grid of its series. Got " *
+        "t = 23:00:00, the grid is 22:00:00 + k * 3 hours. " * OFFTIME
+    # a fill of floats over integers that floats cannot hold
+    pbig = PanelTable((s = ["a", "a"], t = [1, 3], x = [2^53 + 1, 1]); id = :s, time = :t)
+    @test msg(() -> fill_gaps(pbig; step = 1, fill = (x = 0.0,))) == "fill_gaps: an " *
+        "integer has no exact Float64 value. Got x holds 9007199254740993. Give an " *
+        "integer fill value, for example x = 0, or convert the column yourself. " *
+        "Float64 holds every integer up to 2^53."
+    # a compound period shows its type
+    cp = D.Day(1) + D.Hour(0)
+    dh = D.DateTime(2020, 1, 1)
+    pc = PanelTable((t = [dh, dh + D.Day(1)],); time = :t)
+    @test msg(() -> has_gaps(pc; step = cp)) ==
+        "has_gaps: step cannot be added to the time column. Got 1 day of type " *
+        "$(typeof(cp)) for times of type $(D.DateTime). Use a step of the time's own " *
+        "kind: a number for numbers, Day(1) or Month(1) for dates."
+    # a negative step is refused by its sign, whatever the rows and their order
+    NEG = ". Got -1 hour. Use a positive step such as 1 or Day(1)."
+    for (ids, ts) in ((["a", "a"], [D.Time(0), D.Time(23)]),
+                      (["b", "b", "a"], [D.Time(0), D.Time(23), D.Time(5)]),
+                      (["a", "a"], [D.Time(0), D.Time(22)]))
+        pn = PanelTable((s = ids, t = ts); id = :s, time = :t)
+        for verb in (has_gaps, fill_gaps)
+            @test msg(() -> verb(pn; step = D.Hour(-1))) ==
+                "$(nameof(verb)): step must move time forward" * NEG
+        end
+    end
+    @test has_gaps(PanelTable((t = [h0, h0 + D.Minute(45)],); time = :t);
+        step = D.Minute(15)) === true
+    @test has_gaps(PanelTable((t = [h0, h0 + D.Minute(45)],); time = :t);
+        step = D.Minute(45)) === false
+    # a step that cannot be compared with zero is tried on every series
+    hop = Hop(-1)
+    for ids in (["a", "a", "b", "b"], ["b", "b", "a", "a"])
+        ph = PanelTable((s = ids, t = [1, 3, 1, 3]); id = :s, time = :t)
+        @test msg(() -> has_gaps(ph; step = hop)) == "has_gaps: step must move time " *
+            "forward. Got $(string(hop)). Use a positive step such as 1 or Day(1)."
+        @test has_gaps(ph; step = Hop(2)) === false
+    end
+    # a float step below twice the spacing of the times may stall inside a gap
+    @test has_gaps(PanelTable((t = [1e16, 1e16 + 4],); time = :t); step = 4.0) === false
+    @test has_gaps(PanelTable((t = [1e16, 1e16 + 8],); time = :t); step = 4.0) === true
+    for verb in (has_gaps, fill_gaps)
+        @test msg(() -> verb(PanelTable((t = [1e16, 1e16 + 8],); time = :t);
+            step = 1.5)) == "$(nameof(verb)): step" * PREC * ". Got t = " *
+            "1.0000000000000008e16, step = 1.5" * FIX
+    end
+    @test fill_gaps(PanelTable((t = [0.0, 1.0],); time = :t); step = 0.25).t ==
+        [0.0, 0.25, 0.5, 0.75, 1.0]
+    # the inner functions stay type-stable
+    @test @inferred(TableOps._grid(:has_gaps, pg, 1)) == ([0, 1, 4, 0, 3], 4)
+    @test TableOps._grid(:has_gaps, pg, 1) isa Tuple{Vector{Int},Int128}
+    ks, times = zeros(Int, 5), [1, 2, 5, 3, 6]
+    @test @inferred(TableOps._gridseries!(:has_gaps, ks, times, 1, 3, 1, pg, 1)) == 2
+    pos, src, newpos, newt = Vector{Int}(undef, 5), Vector{Int}(undef, 9),
+        Vector{Int}(undef, 4), Vector{Int}(undef, 4)
+    ks = [0, 1, 4, 0, 3]
+    @inferred TableOps._fillpos!(pos, src, newpos, newt, ks, ser(pg), times, 1, pg)
+    @test pos == [1, 2, 5, 6, 9] && newpos == [3, 4, 7, 8] && newt == [3, 4, 4, 5]
+    @test src == [1, 2, 2, 2, 3, 4, 4, 4, 5]
+    @test @inferred(TableOps._gridfind(:has_gaps, 1, 1, 5, 1, 0)) === 4
+    @test @inferred(TableOps._gridfind(:has_gaps, 1.0, 0.5, 2.0, 1.5, 1)) === 2
+    @test @inferred(TableOps._gridfind(:has_gaps, D.Date(2020, 1, 31), D.Month(1),
+        D.Date(2020, 3, 31), D.Date(2020, 2, 29), 1)) === 2
+    @test @inferred(TableOps._gridtime(Int8, Int8(1), Int8(2), 3)) === Int8(7)
+    @test @inferred(TableOps._gridtime(Float64, 0.5, 1, 3)) === 3.5
+    @test @inferred(TableOps._gridtime(D.Date, D.Date(2020, 1, 31), D.Month(1), 1)) ===
+        D.Date(2020, 2, 29)
+end
