@@ -1200,3 +1200,142 @@ end
     @test PanelTable(mutate(Table(t), s = :s => each(x -> coalesce(x, false)));
         id = :s, time = :t).s == [false, true]
 end
+
+@testset "windows through a wrapped helper and a helper as a value" begin
+    P = PanelTable((store = ["A", "A", "A", "B", "B", "B"], region = fill("R", 6),
+        date = [1, 2, 3, 1, 2, 3], x = [1.0, 2, 3, 10, 20, 30]); id = :store, time = :date)
+    G = group_by(P, :region)
+    Gs = group_by(P, :store)
+    Gt = group_by(Table(g = ["a", "a", "b", "b"], x = [1.0, 2, 3, 4]), :g)
+    em = "mutate: a window function runs over a group that mixes series. Got group " *
+        "region = \"R\" holds the series store = \"A\" and store = \"B\". A lag or lead " *
+        "must not cross series. Group by the id columns as well, group_by(p, :region, " *
+        ":store), or summarize to the new level first, or call as_table first."
+    ew = replace(em, "mutate:" => "where:")
+    es = "summarize: a window function runs over a group that mixes series. Got group " *
+        "region = \"R\", date = 1 holds the series store = \"A\" and store = \"B\". " *
+        "A lag or lead must not cross series. Group by the id columns as well, " *
+        "group_by(p, :region, :store), or call as_table first."
+    ds = [missing, 1.0, 2.0, missing, 10.0, 20.0]
+    dt = [missing, 1.0, missing, 3.0]
+
+    # the trait sees through a composition and a fixed argument
+    @test window_function(lag ∘ identity) === true
+    @test window_function(identity ∘ lead) === true
+    @test window_function(sum ∘ identity) === false
+    @test window_function(Base.Fix2(lag, 1)) === true
+    @test window_function(Base.Fix1(lead, [1.0])) === true
+    @test window_function(Base.Fix2(sum, 1)) === false
+    @test window_function(Base.Fix2(lag ∘ identity, 1)) === true
+
+    # the function form
+    @test msg(() -> mutate(G, d = :x => lag ∘ identity)) == em
+    @test msg(() -> mutate(G, d = :x => Base.Fix2(lag, 1))) == em
+    @test msg(() -> where(G, :x => (coalesce ∘ lag))) == ew
+    @test isequal(mutate(Gs, d = :x => lag ∘ identity).d, ds)
+    @test isequal(mutate(Gs, d = :x => Base.Fix2(lag, 1)).d, ds)
+    @test isequal(mutate(Gt, d = :x => lag ∘ identity).d, dt)
+    @test isequal(mutate(Gt, d = :x => Base.Fix2(lag, 1)).d, dt)
+
+    # the macro form: a helper as a value or through a local alias
+    @test msg(() -> @mutate(G, d = only(map(lag, [x])))) == em
+    @test msg(() -> @mutate(G, d = (lag ∘ identity)(x))) == em
+    @test msg(() -> @mutate(G, d = begin g = lag; g(x) end)) == em
+    @test msg(() -> @mutate(G, d = let g = lag; g(x) end)) == em
+    @test msg(() -> @mutate(G, d = Base.Fix2(lag, 1)(x))) == em
+    @test msg(() -> @mutate(G, d = foldl((a, h) -> h(a), [lag]; init = x))) == em
+    @test msg(() -> @mutate(G, d = only(map(lead, [x])))) == em
+    @test msg(() -> @where(G, coalesce.(only(map(lag, [x])) .> 0, false))) == ew
+    @test msg(() -> @where(G, coalesce.((lag ∘ identity)(x) .> 0, false))) == ew
+    @test msg(() -> @summarize(G, s = sum(coalesce.(only(map(lag, [x])), 0.0)))) == es
+    @test msg(() -> @summarize(G, s = sum(coalesce.((lag ∘ identity)(x), 0.0)))) == es
+    for gg in (Gs, Gt)
+        r = gg === Gs ? ds : dt
+        @test isequal(@mutate(gg, d = only(map(lag, [x]))).d, r)
+        @test isequal(@mutate(gg, d = (lag ∘ identity)(x)).d, r)
+        @test isequal(@mutate(gg, d = begin g = lag; g(x) end).d, r)
+        @test isequal(@mutate(gg, d = let g = lag; g(x) end).d, r)
+        @test isequal(@mutate(gg, d = Base.Fix2(lag, 1)(x)).d, r)
+        @test isequal(@mutate(gg, d = foldl((a, h) -> h(a), [lag]; init = x)).d, r)
+    end
+    @test @where(Gs, coalesce.((lag ∘ identity)(x) .> 0, false)).x ==
+        [2.0, 3.0, 20.0, 30.0]
+    @test @summarize(Gt, s = sum(coalesce.((lag ∘ identity)(x), 0.0))).s == [1.0, 3.0]
+    # a variable that is not a function does not trigger the check
+    k = 2
+    @test @mutate(G, d = x .+ only(map(identity, [k]))).d == [3.0, 4, 5, 12, 22, 32]
+    # a column named like a window helper is a column
+    G2 = group_by(PanelTable((store = ["A", "A", "B", "B"], region = fill("R", 4),
+        date = [1, 2, 1, 2], lag = [1.0, 2, 3, 4]); id = :store, time = :date), :region)
+    @test @mutate(G2, d = lag .+ 1).d == [2.0, 3, 4, 5]
+    @test @summarize(G2, s = sum(lag)).s == [4.0, 6.0]
+end
+
+@testset "windows through an interpolated function used as a value" begin
+    P = PanelTable((store = ["A", "A", "A", "B", "B", "B"], region = fill("R", 6),
+        date = [1, 2, 3, 1, 2, 3], x = [1.0, 2, 3, 10, 20, 30]); id = :store, time = :date)
+    G = group_by(P, :region)
+    Gs = group_by(P, :store)
+    Gt = group_by(Table(g = ["a", "a", "b", "b"], x = [1.0, 2, 3, 4]), :g)
+    em = "mutate: a window function runs over a group that mixes series. Got group " *
+        "region = \"R\" holds the series store = \"A\" and store = \"B\". A lag or lead " *
+        "must not cross series. Group by the id columns as well, group_by(p, :region, " *
+        ":store), or summarize to the new level first, or call as_table first."
+    ew = replace(em, "mutate:" => "where:")
+    es = "summarize: a window function runs over a group that mixes series. Got group " *
+        "region = \"R\", date = 1 holds the series store = \"A\" and store = \"B\". " *
+        "A lag or lead must not cross series. Group by the id columns as well, " *
+        "group_by(p, :region, :store), or call as_table first."
+    ds = [missing, 1.0, 2.0, missing, 10.0, 20.0]
+    dt = [missing, 1.0, missing, 3.0]
+    f = lag
+    @test msg(() -> @mutate(G, d = ($f ∘ identity)(x))) == em
+    @test msg(() -> @mutate(G, d = only(map($f, [x])))) == em
+    @test msg(() -> @mutate(G, d = let g = $f; g(x) end)) == em
+    @test msg(() -> @where(G, coalesce.(only(map($f, [x])) .> 0, false))) == ew
+    @test msg(() -> @summarize(G, s = sum(coalesce.(only(map($f, [x])), 0.0)))) == es
+    @test isequal(@mutate(Gs, d = ($f ∘ identity)(x)).d, ds)
+    @test isequal(@mutate(Gs, d = only(map($f, [x]))).d, ds)
+    @test isequal(@mutate(Gs, d = let g = $f; g(x) end).d, ds)
+    @test isequal(@mutate(Gt, d = ($f ∘ identity)(x)).d, dt)
+    @test isequal(@mutate(Gt, d = only(map($f, [x]))).d, dt)
+    @test isequal(@mutate(Gt, d = let g = $f; g(x) end).d, dt)
+    # a value that is not a function stays harmless
+    k, s = 2, "abc"
+    v = [1.0, 1, 1, 1, 1, 1]
+    @test @mutate(G, d = x .+ only(map(identity, [$k]))).d == [3.0, 4, 5, 12, 22, 32]
+    @test @mutate(G, d = x .+ $k).d == [3.0, 4, 5, 12, 22, 32]
+    @test @mutate(G, d = $v .+ x).d == [2.0, 3, 4, 11, 21, 31]
+    @test @mutate(G, d = x .+ length($s)).d == [4.0, 5, 6, 13, 23, 33]
+    @test @mutate(G, d = [$s][1] .* string.(x)).d == ["abc1.0", "abc2.0", "abc3.0",
+        "abc10.0", "abc20.0", "abc30.0"]
+end
+
+@testset "windows through a qualified path used as a value" begin
+    P = PanelTable((store = ["A", "A", "A", "B", "B", "B"], region = fill("R", 6),
+        date = [1, 2, 3, 1, 2, 3], x = [1.0, 2, 3, 10, 20, 30]); id = :store, time = :date)
+    G = group_by(P, :region)
+    Gs = group_by(P, :store)
+    Gt = group_by(Table(g = ["a", "a", "b", "b"], x = [1.0, 2, 3, 4]), :g)
+    em = "mutate: a window function runs over a group that mixes series. Got group " *
+        "region = \"R\" holds the series store = \"A\" and store = \"B\". A lag or lead " *
+        "must not cross series. Group by the id columns as well, group_by(p, :region, " *
+        ":store), or summarize to the new level first, or call as_table first."
+    es = "summarize: a window function runs over a group that mixes series. Got group " *
+        "region = \"R\", date = 1 holds the series store = \"A\" and store = \"B\". " *
+        "A lag or lead must not cross series. Group by the id columns as well, " *
+        "group_by(p, :region, :store), or call as_table first."
+    @test msg(() -> @mutate(G, d = only(map(TableOps.lag, [x])))) == em
+    @test msg(() -> @summarize(G, s = sum(coalesce.(only(map(TableOps.lead, [x])),
+        0.0)))) == es
+    ds = [missing, 1.0, 2.0, missing, 10.0, 20.0]
+    @test isequal(@mutate(Gs, d = only(map(TableOps.lag, [x]))).d, ds)
+    @test isequal(@mutate(P, d = only(map(TableOps.lag, [x]))).d, ds)
+    @test isequal(@mutate(Gt, d = only(map(TableOps.lag, [x]))).d,
+        [missing, 1.0, missing, 3.0])
+    # a qualified value that is not a function stays harmless
+    @test @mutate(G, d = x .+ Base.pi).d ≈ [1.0, 2, 3, 10, 20, 30] .+ π
+    @test @mutate(G, d = Base.Float64.(x)).d == [1.0, 2, 3, 10, 20, 30]
+    @test @mutate(G, d = x .+ only(map(Base.identity, [Base.MathConstants.e]))).d ≈
+        [1.0, 2, 3, 10, 20, 30] .+ ℯ
+end

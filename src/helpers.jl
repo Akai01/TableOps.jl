@@ -589,7 +589,7 @@ TableOps.window_function(::typeof(myhelper)) = true
 
 Nothing else is needed for it to run per group: every specification already runs once per
 group of a grouped table. A function written as a lambda cannot be told apart and gives
-`false`.
+`false`. A helper composed with `∘` or fixed with `Base.Fix1` or `Base.Fix2` counts.
 
 # Examples
 ```jldoctest
@@ -602,3 +602,5 @@ julia> window_function(lag), window_function(sum)
 window_function(f) = false
 window_function(::typeof(lag)) = true
 window_function(::typeof(lead)) = true
+window_function(c::ComposedFunction) = window_function(c.outer) || window_function(c.inner)
+window_function(f::Union{Base.Fix1,Base.Fix2}) = window_function(f.f)

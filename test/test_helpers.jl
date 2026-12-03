@@ -442,6 +442,13 @@ end
     @test window_function(myrank) === false
     TableOps.window_function(::typeof(myrank)) = true
     @test window_function(myrank) === true
+    # a composition or a fixed argument carries the trait of its parts
+    @test window_function(lag ∘ identity) === true
+    @test window_function(identity ∘ lead) === true
+    @test window_function(sum ∘ identity) === false
+    @test window_function(Base.Fix2(lag, 1)) === true
+    @test window_function(Base.Fix1(lead, [1.0])) === true
+    @test window_function(Base.Fix2(sum, 1)) === false
 end
 
 @testset "helpers per group" begin

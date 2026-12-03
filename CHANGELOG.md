@@ -14,8 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (id, time) pair is unique and that time (and every id) has no `missing`. An ungrouped
   panel runs `mutate` and `where` per series, so `lag` and `cumsum` never cross series;
   `group_by` keeps the panel, and a window helper over a group that mixes series is an
-  error in `mutate`, `where` and `summarize`, also through an interpolated `$f` or a
-  pipe (`x |> lag`); `summarize` gives a new panel per group and time point; `arrange`,
+  error in `mutate`, `where` and `summarize`, also through an interpolated `$f`, a
+  pipe (`x |> lag`) or a helper passed as a value (`map(lag, x)`, `lag ∘ f`);
+  `summarize` gives a new panel per group and time point; `arrange`,
   and a `select`, `distinct` or `mutate` that would drop or change the id or time
   columns, are errors that name the fix; `slice*` return the rows in panel order and
   refuse a repeated row.

@@ -577,6 +577,7 @@ function _rwdot(e::Expr, bound::Set{Symbol}, ctx::_Ctx)
         end
         return _dotted(f, map(rw, a[2].args)...)
     end
+    _ispath(e) && !(_root(e) in bound) && _addcall!(ctx, e)
     Expr(:., rw(a[1]), a[2])
 end
 
@@ -806,13 +807,17 @@ function _deref(m::_MSpec, t, verb::Symbol, new::Vector{Symbol})
             return cols[1] => _having(verb, m.fast)
     end
     if isempty(cols)
-        m.wantn && return _RowsFn(_NFn(m.lam, m.vals, m.calls))
+        m.wantn && return _RowsFn(_NFn(m.lam, m.vals, _withfns(m, iscol)))
         v = m.lam(m.vals...)
         return verb === :where && !(v isa Function) ? Returns(v) : v
     end
     vals = Tuple(iscol[i] ? _Col() : m.vals[i] for i in 1:k)
-    cols => _having(verb, _MacroFn{m.wantn}(m.lam, vals, m.calls))
+    cols => _having(verb, _MacroFn{m.wantn}(m.lam, vals, _withfns(m, iscol)))
 end
+
+# A function held in a variable may be a window helper.
+_withfns(m::_MSpec, iscol::BitVector) =
+    (m.calls..., Tuple(v for (i, v) in enumerate(m.vals) if !iscol[i] && v isa Function)...)
 
 # A column condition of @where may give one value per group.
 _having(verb::Symbol, f) = verb === :where && f isa Function ? _GroupCond(f) : f
@@ -840,7 +845,7 @@ function _kind(e)
 end
 
 # The call heads that exist in the user's scope, as a tuple; the
-# values of the $f holes are calls too.
+# values of the holes are calls too.
 function _callsexpr(calls, holes::Vector{Symbol} = Symbol[])
     vals = Any[c isa Symbol ? _valueof(c) :
         Expr(:if, Expr(:isdefined, _root(c)),
@@ -877,7 +882,7 @@ function _specexpr(verb::Symbol, e)
     mk = Expr(:call, _ref(:_MSpec), QuoteNode(kind), Expr(:tuple, QuoteNode.(names)...),
         forced, vals, Expr(:->, Expr(:tuple, params...), body), ctx.usesn,
         kind === :call1 ? e.args[1] : nothing,
-        _callsexpr(ctx.calls, [Symbol("#v", i) for i in ctx.fnholes]))
+        _callsexpr(ctx.calls, [Symbol("#v", i) for i in eachindex(ctx.holes)]))
     isempty(ctx.holes) && return mk
     hs = [i in ctx.fnholes ? Expr(:call, _ref(:_nobangval), QuoteNode(ctx.verb), h) : h
           for (i, h) in enumerate(ctx.holes)]

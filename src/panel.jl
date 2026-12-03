@@ -48,10 +48,15 @@ write `keep_all = true`.
 `lag` and `lead`, the helpers that depend on the order of the rows) over a group that
 holds several series is an error, because a lag must not cross series. A rank depends on
 the values only, so `group_by(p, :date)` and `min_rank` is a cross-sectional rank and
-runs. The check sees a helper written as `:x => lag`, a helper that a macro expression calls
-(`@mutate(g, d = x - lag(x))`, also a function interpolated as `\$f` or piped, `x |> lag`)
-and a helper of an `across`; a function of your own, even if it calls `lag`, is not seen
-and runs. Group by the id columns as well, or summarize to the new level first.
+runs. The check sees a helper written as `:x => lag` (also `lag ∘ f` and
+`Base.Fix2(lag, 1)`), a helper that a macro expression calls
+(`@mutate(g, d = x - lag(x))`, also a function interpolated as `\$f` or piped,
+`x |> lag`) or passes as a value (`map(lag, ...)`, `lag ∘ f`, a local alias
+`h = lag`), and a helper of an `across`; a function of your own, even if it calls `lag`,
+is not seen and runs, and neither is a lambda given as a spec function or to `across`
+(`across(x, v -> lag(v))`; a lambda inside a macro expression is seen) or a helper
+stored inside a container in a variable (`fs = (lag,); fs[1](x)`). Group by the id
+columns as well, or summarize to the new level first.
 `summarize` of a panel summarizes per group and per time point, so `summarize(p, total =
 :x => sum)` gives the total of each time point over all series; write `as_table(p) |>
 group_by(:store) |> summarize(...)` for one row per series. Its window check uses those

@@ -688,15 +688,19 @@ p |> group_by(:region) |> summarize(sales = sum(sales))   # new panel, id = :reg
   or summarizing to the new level first (`summarize` checks the groups it uses: the keys
   and the time column). The check reads the function of a spec (`:x => lag`), the
   functions that a macro expression calls (`@mutate(g, d = x - lag(x))`, the value of an
-  interpolated `$f`, and a function after a pipe, `x |> lag`) and the functions of an
-  `across`; a group with the id columns among its keys is never mixed and costs
-  nothing. A user function that is not marked as a window function
-  cannot be detected (`x -> lag(x)` runs); the docs say so and recommend the window
-  helpers. A window helper is one whose value in a row depends on the order of the rows
-  (`lag`, `lead`, and the `rolling_*` of Phase 8), so `window_function` is true for those
-  only; the ranks depend on the values of the group and break ties by the fixed panel
-  order, so a cross-sectional rank (`group_by(p, :date)`, then `min_rank`) is allowed
-  *(own choice)*.
+  interpolated `$f`, and a function after a pipe, `x |> lag`), the helpers it passes as
+  a value (`map(lag, …)`, `lag ∘ f`, a local alias) and the functions of an `across`; a
+  composition `lag ∘ f` and `Base.Fix1`/`Fix2` of a window helper are window helpers; a
+  group with the id columns among its keys is never mixed and costs nothing. A user
+  function that is not marked as a window function cannot be detected (`x -> lag(x)`
+  runs, and so does a lambda given as a spec function or to `across`, while a lambda
+  inside a macro expression is read), and neither is a helper stored inside a container
+  in a variable (`fs = (lag,); fs[1](x)`); the docs say so and recommend the window
+  helpers. A window helper is one whose value in a row depends on the order of the
+  rows (`lag`, `lead`, and the `rolling_*` of Phase 8), so `window_function` is true for
+  those only; the ranks depend on the values of the group and break ties by the fixed
+  panel order, so a cross-sectional rank (`group_by(p, :date)`, then `min_rank`) is
+  allowed *(own choice)*.
 - **`summarize` on a panel** summarizes per group *and per time point*. The
   result is a new `PanelTable` whose id is the group columns other than the time
   column (no groups: a single series), with the id columns first, then the time, then
