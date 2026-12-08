@@ -18,3 +18,8 @@ variance, standard deviation and `rolling`) from 10⁴ to 10⁶ rows.
 `bench/joins.jl` measures `left_join`, `inner_join` and `semi_join` against DataFrames.jl
 from 10⁴ to 10⁶ left rows (a right table a tenth the size), on dense integer, sparse
 integer and text keys, and `left_join` on two integer key columns.
+
+`bench/combine.jl` measures `bind_rows` (also with other columns and with `id`),
+`bind_cols`, `union`, `intersect` and `setdiff` against DataFrames.jl (`vcat`, `hcat`,
+`unique` of a `vcat`, `semijoin` and `antijoin` on all columns), for two tables of 10⁴ to
+10⁶ rows with an integer, a float and a text column.

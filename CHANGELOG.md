@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Combining tables: `bind_rows(x, y, ...; id = nothing, name = table)` stacks tables (SQL
+  `UNION ALL`) with columns matched by name, the first table's order and then each new
+  name; a column that a table lacks is `missing` there and `Union{Missing,T}` in the
+  result, whatever the rows. `id = :source` adds a first column of `String`s naming each
+  row's table, by position or by the name given as `name = table`. `bind_cols(x, y, ...)`
+  puts columns side by side and needs equal row counts and no repeated name. Both have a
+  pipe form (`x |> bind_rows(y)`) and the macros `@bind_rows` and `@bind_cols`. `union`,
+  `intersect` and `setdiff` (and `∪`, `∩`) of Julia now work on whole rows of TableOps
+  tables: distinct rows, in order of first appearance, with `missing` as one value, `NaN`
+  equal to `NaN` and `-0.0` equal to `0.0`; the columns are matched by name, in any order.
+  Columns that two tables share combine as in `mutate`, and the result types do not depend
+  on the rows. `bind_rows` of panels with the same id and time is a panel and refuses a
+  repeated (id, time) pair; `bind_cols` keeps the groups of its first table and refuses a
+  panel (its rows are sorted by id and time, so another table may not line up: use
+  `left_join` or `as_table` first); the set operations return a plain table; grouped
+  inputs of `bind_rows` and the set operations are an error (call `ungroup` first).
+  `bench/combine.jl` compares them with DataFrames.jl.
+- The combine rule now joins text types: `String`, `SubString`, the strings of CSV.jl and
+  any other `AbstractString` combine to `String`, not only in the keys of a join. A
+  `mutate`, `summarize` or `case_when` result that mixes them, a `lag` or `lead` default
+  of another text type, and a `fill_gaps` fill value of another text type are no longer an
+  error; `Char` and `Symbol` are still not text.
 - Joins: `inner_join`, `left_join`, `right_join`, `full_join`, `semi_join`, `anti_join`
   and `cross_join`, with the macros `@inner_join` and so on, and a pipe form
   (`x |> left_join(y; by = :id)`). `by` is required (`:id`, `[:a, :b]` or `[:a => :b]`);

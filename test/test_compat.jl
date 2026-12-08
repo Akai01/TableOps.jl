@@ -263,3 +263,34 @@ end
     io = IOBuffer(); Arrow.write(io, left_join(df, t; by = :k)); seekstart(io)
     @test isequal(Table(Arrow.Table(io)).w, [1.5, missing])
 end
+
+@testset "compat: combining tables" begin
+    csv = Table(CSV.File(IOBuffer("k,v\nab,1\ncd,2\n")))
+    df = DataFrames.DataFrame(k = ["ef", "ab"], v = [3, 1])
+    # text of any string type is one column of String
+    r = bind_rows(csv, df; id = :src)
+    @test r isa Table && r.k == ["ab", "cd", "ef", "ab"] && eltype(r.k) == String
+    @test r.v == [1, 2, 3, 1] && r.src == ["1", "1", "2", "2"]
+    a = IOBuffer(); Arrow.write(a, Table(; k = ["gh"], w = [1.5])); seekstart(a)
+    ta = Table(Arrow.Table(a))
+    r = bind_rows(df, ta, csv)
+    @test r.k == ["ef", "ab", "gh", "ab", "cd"] && eltype(r.k) == String
+    @test isequal(r.w, [missing, missing, 1.5, missing, missing])
+    @test eltype(r.w) == Union{Missing,Float64} && eltype(r.v) == Union{Missing,Int}
+    @test bind_rows([(a = 1,)], [(a = 2.5,)]).a == [1.0, 2.5]
+    r = bind_cols(df, Table(CSV.File(IOBuffer("w\n1.5\n2.5\n"))))
+    @test names(r) == [:k, :v, :w] && r.w == [1.5, 2.5] && r.k === df.k
+    # set operations on foreign tables as the second table
+    @test union(csv, df).k == ["ab", "cd", "ef"]
+    @test intersect(csv, df).k == ["ab"] && setdiff(csv, df).k == ["cd"]
+    @test union(csv, df) isa Table && eltype(union(csv, df).k) == String
+    # a combined table goes back out as a Tables.jl table
+    d = DataFrames.DataFrame(bind_rows(csv, df))
+    @test d.k == ["ab", "cd", "ef", "ab"] && d.v == [1, 2, 3, 1]
+    io = IOBuffer(); Arrow.write(io, bind_rows(df, ta)); seekstart(io)
+    @test isequal(Table(Arrow.Table(io)).w, [missing, missing, 1.5])
+    z = Table(; a = Int[], b = String[])
+    io = IOBuffer(); Arrow.write(io, bind_rows(z, z)); seekstart(io)
+    zt = Table(Arrow.Table(io))
+    @test names(zt) == [:a, :b] && nrow(zt) == 0 && eltype(zt.a) == Int
+end

@@ -930,7 +930,8 @@ const _MODES = Dict{Symbol,Tuple{Symbol,Symbol}}(
     :fill_gaps => (:value, :value), :inner_join => (:value, :value),
     :left_join => (:value, :value), :right_join => (:value, :value),
     :full_join => (:value, :value), :semi_join => (:value, :value),
-    :anti_join => (:value, :value), :cross_join => (:value, :value))
+    :anti_join => (:value, :value), :cross_join => (:value, :value),
+    :bind_rows => (:value, :value), :bind_cols => (:value, :value))
 
 function _split(verb::Symbol, args)
     m = _macroname(verb)
@@ -970,7 +971,8 @@ _recipe(mode::Symbol, verb::Symbol, x) =
 const _PIPEARITY = Dict(:slice => 1, :slice_min => 1, :slice_max => 1, :pull => 1,
     :slice_head => 0, :slice_tail => 0, :slice_sample => 0, :ungroup => 0,
     :fill_gaps => 0, :inner_join => 1, :left_join => 1, :right_join => 1,
-    :full_join => 1, :semi_join => 1, :anti_join => 1, :cross_join => 1)
+    :full_join => 1, :semi_join => 1, :anti_join => 1, :cross_join => 1,
+    :bind_rows => 1, :bind_cols => 1)
 
 # Slice rows are plain Julia, so n() has no meaning.
 function _nofn(e)
@@ -1812,3 +1814,58 @@ julia> nrow(Table(; a = [1, 2]) |> @cross_join(Table(; b = [3])))
 ```
 """
 macro cross_join(args...) _expand(:cross_join, args) end
+
+"""
+    @bind_rows(x, y, more...; id = nothing, name = table, ...)
+    x |> @bind_rows(y; id = nothing)
+
+[`bind_rows`](@ref) with the same arguments. The macro adds nothing to the function: the
+tables and the options are ordinary Julia expressions, never column names. The first
+argument is the table when there are two or more tables; with one, the result is a function
+of a table, for `|>`.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> x = Table(; a = [1]); y = Table(; a = [2]);
+
+julia> @bind_rows(x, y; id = :src).src
+2-element Vector{String}:
+ "1"
+ "2"
+
+julia> (x |> @bind_rows(y)).a
+2-element Vector{Int64}:
+ 1
+ 2
+```
+"""
+macro bind_rows(args...) _expand(:bind_rows, args) end
+
+"""
+    @bind_cols(x, y, more...)
+    x |> @bind_cols(y)
+
+[`bind_cols`](@ref) with the same arguments. The macro adds nothing to the function: the
+tables are ordinary Julia expressions, never column names. The first argument is the table
+when there are two or more tables; with one, the result is a function of a table, for `|>`.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> x = Table(; a = [1, 2]); y = Table(; b = ["u", "v"]);
+
+julia> names(@bind_cols(x, y))
+2-element Vector{Symbol}:
+ :a
+ :b
+
+julia> names(x |> @bind_cols(y))
+2-element Vector{Symbol}:
+ :a
+ :b
+```
+"""
+macro bind_cols(args...) _expand(:bind_cols, args) end

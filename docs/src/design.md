@@ -182,7 +182,7 @@ zero means a single series) and one `time` column. See [Panels](#Panels).
 
 The table-first and pipe forms are told apart by dispatch on the first argument:
 a TableOps type, or any `x` with `Tables.istable(x)`, is the table. A join or
-`bind_rows` with a single table argument is the pipe form:
+`bind_rows` or `bind_cols` with a single table argument is the pipe form:
 `x |> left_join(y; by = :id)`.
 
 Exception: the set operations `union`, `intersect` and `setdiff` extend Julia's
@@ -290,12 +290,12 @@ case_when(cond => value, …; default = missing)   each(f)
 rolling_mean(x, k; partial = false)      rolling(f, x, k; partial = false)
 inner_join(x, y; by, relationship = nothing, match_missing = false, suffix = ("_x", "_y"))
 cross_join(x, y; suffix = ("_x", "_y"))
-bind_rows(ts...; id = nothing)           bind_cols(ts...)
+bind_rows(x, y, more...; id = nothing, name = t)   bind_cols(x, y, more...)
 ```
 
 `slice_min` / `slice_max` with `with_ties = true` keep every row tied with the
 `n`-th value. `bind_rows(…; id = :source)` adds a column naming the source table
-(its position, or the keyword name when tables are given as `name = t`).
+(its position, or the keyword name when tables are given as `name = t`), as a `String`.
 
 ## Macros
 
@@ -608,6 +608,10 @@ Every verb has a documented, deterministic output order.
     unsigned pair that would not combine on its own (`UInt128`, `Int8` and
     `Float64` give `Float64`, each value checked for exactness) *(own choice)*;
   - `Bool` does not combine with numbers;
+  - text types (`String`, `SubString`, the strings that CSV.jl and InlineStrings.jl give,
+    any `AbstractString`) combine to `String`, which holds the same characters; `Char` and
+    `Symbol` are not text *(own choice; a reader gives its own string type, so tables
+    from two sources must combine)*;
   - any other mix (a `String` with an `Int`, say) is an error naming the column
     and both types.
 
@@ -633,10 +637,9 @@ Every verb has a documented, deterministic output order.
 - **Key types.** The two key columns of a pair combine by the rule in Lengths and
   types: `Int` with `Float64` is `Float64` and an integer without an exact
   `Float64` is an error (a silent rounding would match unequal numbers); `Bool`,
-  `Symbol`, and text with numbers do not combine. In a join, two different text
-  types (`String`, `SubString`, the strings that CSV.jl and InlineStrings.jl
-  give) combine to `String` *(own choice; the general rule leaves text types
-  apart, and a join must accept the tables that readers produce)*.
+  `Symbol`, and text with numbers do not combine. Two different text types
+  (`String`, `SubString`, the strings that CSV.jl and InlineStrings.jl give)
+  combine to `String`, as everywhere.
 - **Many-to-many joins must be declared.** By default a join where a key value
   is duplicated on both sides is an error showing one such key, because it
   multiplies rows, a common source of silently wrong results. Declare
@@ -680,6 +683,62 @@ Every verb has a documented, deterministic output order.
   suggesting a key, a filter or `semi_join` *(own choice; a result that kills
   the process is the worst error)*.
 - **`anti_join`** is `NOT EXISTS`, not `NOT IN`; see Missing values.
+
+### Combining tables
+
+- **`bind_rows`** stacks tables (`UNION ALL`) and matches columns by name, never by
+  position; the same names in another order are no error. The result has the columns in
+  order of first appearance: the first table's, then each new name. A column that a table
+  lacks is `missing` there, and its type is `Union{Missing,T}` whenever a table lacks it,
+  with or without rows: the types decide, not the values, as in joins (pandas turns an
+  integer column into floats when a table lacks it; polars and SQL keep the type and add
+  null). The columns of one name combine by the rule in Lengths and types. A column that
+  is all `missing` (`Vector{Missing}`) takes the type of the others (polars refuses a null
+  column with an integer one). A table with no rows still counts for the types; a table
+  with no columns carries nothing and is skipped *(own choice)*.
+- **`id = :source`** adds a first column that names the table of each row, as a `String`:
+  the position (`"1"`, `"2"`) or the name given as `name = t`, as dplyr does. One type,
+  because the pipe form gives the left table no name, so positions and names mix. An `id`
+  that is the name of a column is an error, where dplyr replaces the data column without a
+  word; so are table names without an `id`, and two tables with one label *(own choice)*.
+  A table cannot be called `id`.
+- **No tables** is an error (pandas and polars refuse it; dplyr returns an empty table),
+  so that an empty list of parts does not become an empty table unseen *(own choice)*.
+- **Groups.** A `GroupedTable` among the inputs of `bind_rows` or a set operation is an
+  error that says `ungroup` first, as for `right_join`: new rows have no group *(own
+  choice; dplyr keeps the groups of the first table)*. `bind_cols` keeps the groups of its
+  first table when it is not a panel, since its rows do not change; later tables are used
+  as plain tables.
+- **Panels.** `bind_rows` of panels with the same id and time columns is a panel: the rows
+  are put in panel order and a repeated (id, time) pair is an error that names the pair
+  and its two rows, counted from the first table. A panel with a plain table, or panels
+  with other id or time columns, is an error that says `as_table` first, rather than a
+  plain table in silence *(own choice)*. `bind_cols` with a panel among its inputs (also a
+  grouped panel) is an error: it pairs rows by position, but a panel keeps its rows sorted
+  by id and time, so the rows of another table may not line up, and nothing can detect it.
+  The error names the fix, `left_join` by the id and time columns, or `as_table` first when
+  the rows are known to line up *(own choice; the maintainer, 2026-12-08)*. The set
+  operations return a plain `Table`.
+- **`bind_cols`** pairs rows by position and needs equal row counts; the error shows the
+  count of each table. It never recycles one row (dplyr does) or pads (pandas does): a
+  silent pairing of unrelated rows is the worst result. A duplicate name is an error
+  naming both tables, where dplyr renames and pandas keeps both. The columns are shared
+  with the inputs. A table with no columns is skipped (it has no rows to pair).
+- **Set operations** (`union`, `intersect`, `setdiff`, also `∪` and `∩`) work on whole
+  rows and give distinct rows, as SQL's `UNION`, `INTERSECT` and `EXCEPT` and as Julia's
+  own functions do for vectors: a row repeated within a table counts once, and `bind_rows`
+  is the way to keep every row (`UNION ALL`). Rows are equal as in Key equality: `missing`
+  is one value (SQL, dplyr, pandas and polars agree), `NaN` equals `NaN`, `-0.0` equals
+  `0.0`. The rows keep the order of first appearance, the rows of `x` before those of `y`
+  (SQL leaves the order open and returns sorted rows in SQLite). Columns are matched by
+  name, in any order, and the result has the order of `x`; SQL matches by position, which
+  pairs unrelated columns when two queries list them in another order. Different names are
+  an error that lists the difference. The two columns of a name combine as in `bind_rows`,
+  so the result has the types of `bind_rows(x, y)` for all three operations, whatever the
+  rows are, and a column that may hold `missing` in `y` may in the result of `setdiff`
+  *(own choice)*. Only two tables are taken; more is an error that shows the chain. `x`
+  must be a TableOps table, `y` may be any Tables.jl table. There is no pipe form (see The
+  three forms).
 
 ### Memory
 
@@ -787,10 +846,12 @@ p |> group_by(:region) |> summarize(sales = sum(sales))   # new panel, id = :reg
 - **Errors at the verb that would break the panel**, naming the fix
   (`as_table(p)` first): `select` or `distinct` without the id or time columns, a
   `mutate`, `separate` or `unite` that overwrites or removes them, and
-  `arrange`. `rename` (also `select(new = :id)`) of an id or time column updates
-  the panel.
+  `arrange`; and `bind_cols` with any panel among its inputs (its rows are paired by
+  position, a panel's rows are sorted, so another table may not line up: the fix is
+  `left_join` by the id and time columns, or `as_table(p)` first). `rename` (also
+  `select(new = :id)`) of an id or time column updates the panel.
 - **Verbs that keep the panel:** `where`, `mutate`, `relocate`, `slice_*`,
-  `distinct`, `select`, `bind_cols`, `separate`, `unite`, `drop_missing`,
+  `distinct`, `select`, `separate`, `unite`, `drop_missing`,
   `replace_missing`, `fill_missing`, `inner_join`, `left_join`, `semi_join`,
   `anti_join`, `bind_rows` of panels with the same id and time, and `fill_gaps`.
 - **Verbs that return a plain `Table`:** `right_join`, `full_join`,
@@ -1008,6 +1069,9 @@ measurably reduces how much people explore their data.
   competitive with partitioned joins on one machine (Blanas et al., 2011), and
   partitioning, which wins on many cores (Schuh et al., 2016), waits for the
   threading phase.
+- **Combining.** `bind_rows` allocates each result column once and copies the inputs into
+  it; the set operations stack the two tables, encode the rows once with the key encoder,
+  and read the first row of each group, so they cost O(n + m) whatever the key types.
 - **Sorting** uses Julia's stable `sortperm`; several keys are encoded first.
 - **Threads** are used only when Julia has more than one and the input is large.
   Results are identical for every thread count: chunk sizes are fixed and
@@ -1136,3 +1200,7 @@ Used to verify the decisions above.
   doi:10.1137/1.9780898718027
 - Lemire, D. (2006). Streaming maximum-minimum filter using no more than three comparisons
   per element. *Nordic Journal of Computing* 13(4), 328-339.
+- Codd, E. F. (1970). A relational model of data for large shared data banks.
+  *Communications of the ACM* 13(6), 377-387. doi:10.1145/362384.362685
+- Libkin, L. & Wong, L. (1997). Query languages for bags and aggregate functions. *Journal
+  of Computer and System Sciences* 55(2), 241-272. doi:10.1006/jcss.1997.1523

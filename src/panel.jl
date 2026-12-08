@@ -192,18 +192,22 @@ function _increasing(codes::Vector{Int}, tk::AbstractVector)::Bool
 end
 
 function _nodups(t::Table, ids::Vector{Symbol}, tm::Symbol, rows::Vector{Int},
-                 codes::Vector{Int}, tk::AbstractVector)
+                 codes::Vector{Int}, tk::AbstractVector, verb::Symbol = :PanelTable)
     for j in 2:length(rows)
         a, b = rows[j - 1], rows[j]
         (codes[a] == codes[b] && isequal(tk[a], tk[b])) || continue
-        _argerror(:PanelTable, "an (id, time) pair is not unique",
+        _argerror(verb, "an (id, time) pair is not unique",
             Text("$(_rowlabel(t, vcat(ids, tm), b)) in rows $(min(a, b)) and $(max(a, b))"),
+            verb === :PanelTable ?
             "Give each pair one row: drop the repeats, or combine them first, for " *
-            "example with group_by and summarize.")
+            "example with group_by and summarize." :
+            "Rows are numbered across the tables, the first table first. Drop the " *
+            "repeats from one table, or call as_table on the panels.")
     end
 end
 
-function _sortpanel(t::Table, ids::Vector{Symbol}, tm::Symbol)::PanelTable
+function _sortpanel(t::Table, ids::Vector{Symbol}, tm::Symbol,
+                    verb::Symbol = :PanelTable)::PanelTable
     n = nrow(t)
     idcols = AbstractVector[_column(t, k, :PanelTable) for k in ids]
     tcol = _column(t, tm, :PanelTable)
@@ -218,7 +222,7 @@ function _sortpanel(t::Table, ids::Vector{Symbol}, tm::Symbol)::PanelTable
     o = _sortpass(tcol, collect(1:n), false)::Vector{Int}
     gi = GroupIndex(codes[o], k)
     rows = o[gi.perm]
-    _nodups(t, ids, tm, rows, codes, tk)
+    _nodups(t, ids, tm, rows, codes, tk, verb)
     cols = AbstractVector[_gather(c, rows) for c in getfield(t, :columns)]
     PanelTable(_newtable(copy(getfield(t, :names)), cols), copy(ids), tm,
         GroupIndex(codes[rows], k))

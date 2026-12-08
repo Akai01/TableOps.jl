@@ -32,4 +32,6 @@ forces the variable, `:name` the column.
 @semi_join
 @anti_join
 @cross_join
+@bind_rows
+@bind_cols
 ```

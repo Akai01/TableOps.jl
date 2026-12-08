@@ -86,7 +86,6 @@ function _keytype(verb::Symbol, ln::Symbol, rn::Symbol, lc::AbstractVector,
     A === B && return A
     A === Union{} && return B
     B === Union{} && return A
-    A <: AbstractString && B <: AbstractString && return String
     _joined(verb, ln == rn ? "the key column $ln" : "the key columns $ln and $rn", A, B)
 end
 

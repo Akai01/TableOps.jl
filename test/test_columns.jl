@@ -578,3 +578,97 @@ end
     @test_throws("pull: a column is required. Got no column. " *
                  "Write pull(t, :a), or t |> pull(:a).", pull())
 end
+
+@testset "the combine rule: text types" begin
+    S = SubString{String}
+    ss = SubString("abc", 1, 2)
+    gs = Test.GenericString("gs")
+    C = TableOps._combine
+    @test C(Type[String, S]) === String
+    @test C(Type[S, String]) === String
+    @test C(Type[S, typeof(gs), String]) === String
+    @test C(Type[String, AbstractString]) === String
+    @test C(Type[S]) === S
+    @test C(Type[String, Char]) === nothing
+    @test C(Type[String, Symbol]) === nothing
+    @test C(Type[S, Int]) === nothing
+    @test C(Type[Char, Symbol]) === nothing
+    @test C(Type[String, Int, S]) === nothing
+    @test TableOps._mergetypes(Type[S, String, Int]) == (1, 3)
+    @test TableOps._mergetypes(Type[String, Int, S]) == (1, 2)
+    @test TableOps._joined(:left_join, "x", String, S) === String
+    @test TableOps._joined(:left_join, "x", S, S) === S
+
+    t = Table(; a = [1, 2, 3], g = ["x", "x", "y"])
+    # mutate, one result of several text types
+    r = mutate(t; c = :a => (_ -> Any[ss, "z", ss])).c
+    @test r == ["ab", "z", "ab"] && r isa Vector{String}
+    r = mutate(t; c = :a => (_ -> Any[ss, missing, gs])).c
+    @test isequal(r, ["ab", missing, "gs"]) && r isa Vector{Union{Missing,String}}
+    r = mutate(t; c = :a => (_ -> Any[missing, missing, missing])).c
+    @test r isa Vector{Missing}
+    r = mutate(t; c = :a => (_ -> Any[ss, ss, ss])).c
+    @test r == ["ab", "ab", "ab"] && r isa Vector{SubString{String}}
+    # mutate over groups
+    gt = group_by(t, :g)
+    r = mutate(gt; c = :a => (v -> length(v) == 2 ? [ss, ss] : ["q"])).c
+    @test r == ["ab", "ab", "q"] && r isa Vector{String}
+    r = mutate(gt; c = :a => (v -> length(v) == 2 ? [ss, ss] : [missing])).c
+    @test isequal(r, ["ab", "ab", missing]) && r isa Vector{Union{Missing,S}}
+    r = mutate(gt; c = :a => (v -> length(v) == 2 ? [ss, ss] : [gs])).c
+    @test r == ["ab", "ab", "gs"] && r isa Vector{String}
+    # summarize, a result for each group
+    r = summarize(gt; s = :a => (v -> length(v) == 2 ? ss : "q")).s
+    @test r == ["ab", "q"] && r isa Vector{String}
+    r = summarize(gt; s = :a => (v -> length(v) == 2 ? ss : gs)).s
+    @test r == ["ab", "gs"] && r isa Vector{String}
+    # case_when, values and default
+    c1, c2 = [true, false, false], [false, true, false]
+    r = case_when(c1 => ss, c2 => "m"; default = "d")
+    @test r == ["ab", "m", "d"] && r isa Vector{String}
+    r = case_when(c1 => ss, c2 => "m")
+    @test isequal(r, ["ab", "m", missing]) && r isa Vector{Union{Missing,String}}
+    r = case_when(c1 => "a", c2 => "m"; default = ss)
+    @test r == ["a", "m", "ab"] && r isa Vector{String}
+    # lag and lead, default of another text type
+    x = SubString.(["a", "b"])
+    r = lag(x; default = "z")
+    @test r == ["z", "a"] && r isa Vector{String}
+    r = lead(["x", "y"], 1; default = ss)
+    @test r == ["y", "ab"] && r isa Vector{String}
+    r = lag(Union{Missing,S}[ss, missing]; default = "z")
+    @test isequal(r, ["z", "ab"]) && r isa Vector{Union{Missing,String}}
+    # fill_gaps, a fill of another text type
+    p = PanelTable((s = ["a", "a", "a"], t = [1, 3, 4], lab = [ss, ss, ss]);
+                   id = :s, time = :t)
+    r = fill_gaps(p; step = 1, fill = (lab = "none",)).lab
+    @test r == ["ab", "none", "ab", "ab"] && r isa Vector{String}
+    r = fill_gaps(p; step = 1).lab
+    @test isequal(r, ["ab", missing, "ab", "ab"]) && r isa Vector{Union{Missing,S}}
+    # rolling, a result for each window
+    r = rolling(w -> length(w) == 1 ? ss : "z", ["a", "b", "c"], 2; partial = true)
+    @test r == ["ab", "z", "z"] && r isa Vector{String}
+    # joins, key columns of two text types
+    k = inner_join(Table(; k = [ss, "x"]), Table(; k = ["ab"], v = [1]); by = :k)
+    @test k.k == ["ab"] && k.k isa Vector{String} && k.v == [1]
+    # Char, Symbol and numbers are not text
+    chk(v) = mutate(t; c = :a => (_ -> v))
+    mix(a, b) = "mutate: a column mixes element types. Got c holds $a and $b. " *
+        "Give the column one element type, for example by converting the values."
+    @test msg(() -> chk(Any[ss, 'c', ss])) == mix("SubString{String}", "Char")
+    @test msg(() -> chk(Any["a", :c, "b"])) == mix("String", "Symbol")
+    @test msg(() -> chk(Any[ss, 1, "z"])) == mix("SubString{String}", "Int64")
+    @test msg(() -> chk(Any['a', "b", 'c'])) == mix("Char", "String")
+    @test msg(() -> lag(["a"]; default = 1)) ==
+        "lag: the values do not combine. Got the column and the default: String and " *
+        "Int64. Numbers combine with numbers; any other mix is an error. " *
+        "Convert the values to one type first."
+    @test msg(() -> lag(["a"]; default = 'c')) ==
+        "lag: the values do not combine. Got the column and the default: String and " *
+        "Char. Numbers combine with numbers; any other mix is an error. " *
+        "Convert the values to one type first."
+    @test msg(() -> case_when(c1 => ss, c2 => :m)) ==
+        "case_when: the values do not combine. Got SubString{String} and Symbol. " *
+        "Numbers combine with numbers; any other mix is an error. " *
+        "Give every value one type."
+end

@@ -427,6 +427,7 @@ const _FLOATS = (Float16, Float32, Float64)
 # Order does not matter, so the whole set is looked at.
 function _combine(types::Vector{Type})::Union{Type,Nothing}
     length(types) <= 1 && return isempty(types) ? Union{} : types[1]
+    all(_istext, types) && return String
     all(_isnum, types) || return nothing
     fl = filter(in(_FLOATS), types)
     isempty(fl) || return reduce(promote_type, fl;
@@ -439,6 +440,9 @@ function _combine(types::Vector{Type})::Union{Type,Nothing}
 end
 
 _isnum(T::Type) = T in _INTS || T in _FLOATS
+
+# Char and Symbol are not text.
+_istext(T::Type) = T <: AbstractString
 
 # Keeps each distinct type once, with its first place.
 _note!(seen::Vector{Type}, at::Vector{Int}, U::Type, i::Int) =
