@@ -25,4 +25,11 @@ forces the variable, `:name` the column.
 @summarise
 @tally
 @fill_gaps
+@inner_join
+@left_join
+@right_join
+@full_join
+@semi_join
+@anti_join
+@cross_join
 ```

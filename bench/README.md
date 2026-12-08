@@ -14,3 +14,7 @@ allocations for TableOps and DataFrames.jl. Results go to `bench/results.md`.
 
 `bench/window.jl` measures the rolling windows (sum, mean, minimum, maximum,
 variance, standard deviation and `rolling`) from 10⁴ to 10⁶ rows.
+
+`bench/joins.jl` measures `left_join`, `inner_join` and `semi_join` against DataFrames.jl
+from 10⁴ to 10⁶ left rows (a right table a tenth the size), on dense integer, sparse
+integer and text keys, and `left_join` on two integer key columns.

@@ -162,6 +162,135 @@ function encode_keys(cols::Vector{AbstractVector}; sort::Bool)
     sort ? _sortgroups(cols, codes, k, firsts) : (codes, k, firsts)
 end
 
+# Codes of b by first appearance; p gets 0 for strangers.
+function _codes2(b::AbstractVector, p::AbstractVector, mm::Bool)
+    S = nonmissingtype(eltype(b))
+    if S !== Union{} && S <: _TableInt
+        lo, hi = _extent(b)
+        lo <= hi && _tablefits(hi - lo + 1, length(b)) &&
+            return _codes2_table(b, p, lo, hi, mm)
+    end
+    _codes2_dict(b, p, mm)
+end
+
+# A missing key is code 0 unless mm makes it a key.
+function _codes2_table(b::AbstractVector, p::AbstractVector, lo::Integer, hi::Integer,
+                       mm::Bool)
+    span = Int(Int128(hi) - Int128(lo) + 1)
+    base = lo % UInt
+    slot = zeros(Int, span + 1)
+    bc = Vector{Int}(undef, length(b))
+    k = 0
+    for i in eachindex(b)
+        x = b[i]
+        if x === missing && !mm
+            bc[i] = 0
+            continue
+        end
+        j = x === missing ? span + 1 : Int((x % UInt) - base) + 1
+        c = slot[j]
+        c == 0 && (c = (k += 1); slot[j] = c)
+        bc[i] = c
+    end
+    pc = Vector{Int}(undef, length(p))
+    for i in eachindex(p)
+        x = p[i]
+        if x === missing
+            pc[i] = mm ? slot[span + 1] : 0
+        else
+            d = (x % UInt) - base
+            pc[i] = d < UInt(span) ? slot[Int(d) + 1] : 0
+        end
+    end
+    bc, pc, k
+end
+
+function _codes2_dict(b::AbstractVector{T}, p::AbstractVector, mm::Bool) where {T}
+    d = Dict{T,Int}()
+    bc = Vector{Int}(undef, length(b))
+    for i in eachindex(b)
+        x = b[i]
+        bc[i] = x === missing && !mm ? 0 : get!(d, _nz(x), length(d) + 1)
+    end
+    pc = Vector{Int}(undef, length(p))
+    for i in eachindex(p)
+        x = p[i]
+        pc[i] = x === missing && !mm ? 0 : get(d, _nz(x), 0)
+    end
+    bc, pc, length(d)
+end
+
+function _merge2(ab::Vector{Int}, ap::Vector{Int}, ka::Int, bb::Vector{Int},
+                 bp::Vector{Int}, kb::Int)
+    fits = ka <= typemax(Int) ÷ max(kb, 1)
+    fits && _tablefits(ka * kb, length(ab)) &&
+        return _merge2_table(ab, ap, bb, bp, kb, ka * kb)
+    fits ? _merge2_dict(ab, ap, bb, bp, (a, b) -> (a - 1) * kb + b) :
+        _merge2_dict(ab, ap, bb, bp, tuple)
+end
+
+function _merge2_table(ab::Vector{Int}, ap::Vector{Int}, bb::Vector{Int},
+                       bp::Vector{Int}, kb::Int, span::Int)
+    slot = zeros(Int, span)
+    k = 0
+    ob = Vector{Int}(undef, length(ab))
+    for i in eachindex(ab)
+        a, b = ab[i], bb[i]
+        if a == 0 || b == 0
+            ob[i] = 0
+            continue
+        end
+        r = (a - 1) * kb + b
+        c = slot[r]
+        c == 0 && (c = (k += 1); slot[r] = c)
+        ob[i] = c
+    end
+    op = Vector{Int}(undef, length(ap))
+    for i in eachindex(ap)
+        a, b = ap[i], bp[i]
+        op[i] = a == 0 || b == 0 ? 0 : slot[(a - 1) * kb + b]
+    end
+    ob, op, k
+end
+
+function _merge2_dict(ab::Vector{Int}, ap::Vector{Int}, bb::Vector{Int},
+                      bp::Vector{Int}, key::F) where {F}
+    d = Dict{typeof(key(1, 1)),Int}()
+    ob = Vector{Int}(undef, length(ab))
+    for i in eachindex(ab)
+        a, b = ab[i], bb[i]
+        ob[i] = a == 0 || b == 0 ? 0 : get!(d, key(a, b), length(d) + 1)
+    end
+    op = Vector{Int}(undef, length(ap))
+    for i in eachindex(ap)
+        a, b = ap[i], bp[i]
+        op[i] = a == 0 || b == 0 ? 0 : get(d, key(a, b), 0)
+    end
+    ob, op, length(d)
+end
+
+"""
+    encode_keys(left, right; match_missing)
+
+Internal. Encodes the key columns of two tables in one code space, for joins: returns
+`(lcodes, rcodes, ncodes)`. `left` and `right` hold the same number of columns (at least
+one), and the columns of each pair have the same element type up to `missing`. The keys of
+the smaller table are numbered by first appearance (the hash table is built on that
+table); a row of the other table whose key is not among them, and, unless `match_missing`,
+a row with a `missing` key, has code 0. `-0.0` and `0.0` are one key, `NaN` matches `NaN`.
+"""
+function encode_keys(left::Vector{AbstractVector}, right::Vector{AbstractVector};
+                     match_missing::Bool)
+    buildright = length(right[1]) <= length(left[1])
+    b, p = buildright ? (right, left) : (left, right)
+    bc, pc, k = _codes2(b[1], p[1], match_missing)
+    for j in 2:length(b)
+        bj, pj, kj = _codes2(b[j], p[j], match_missing)
+        bc, pc, k = _merge2(bc, pc, k, bj, pj, kj)
+    end
+    buildright ? (pc, bc, k) : (bc, pc, k)
+end
+
 """
     GroupedTable
 

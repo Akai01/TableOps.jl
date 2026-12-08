@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Joins: `inner_join`, `left_join`, `right_join`, `full_join`, `semi_join`, `anti_join`
+  and `cross_join`, with the macros `@inner_join` and so on, and a pipe form
+  (`x |> left_join(y; by = :id)`). `by` is required (`:id`, `[:a, :b]` or `[:a => :b]`);
+  `missing` keys match nothing unless `match_missing = true`; `NaN` matches `NaN` and
+  `-0.0` matches `0.0`. Rows come in left order, the matches of a row in right order, then
+  the unmatched right rows. A key that is duplicated on both sides is an error unless
+  `relationship = :many_to_many`; `:one_to_one`, `:one_to_many` and `:many_to_one` check
+  the whole key column of the side called one. Key columns combine as in `mutate` (an
+  integer without an exact `Float64` is an error; two text types join as `String`); the
+  non-key columns of the side that may lack a match are `Union{Missing,T}` whatever the
+  data; clashing names get `suffix = ("_x", "_y")`. A panel `x` stays a panel in
+  `inner_join`, `left_join`, `semi_join` and `anti_join` (an (id, time) pair repeated by
+  the join is an error), and a grouped `x` keeps its groups in the same four. `cross_join`
+  and a many-to-many join that would not fit in memory are an error before anything is
+  allocated. Hash joins on integer codes, built on the smaller table; `bench/joins.jl`
+  compares them with DataFrames.jl.
 - Rolling windows for `mutate`, `where` and `summarize`: `rolling_sum`, `rolling_mean`,
   `rolling_min`, `rolling_max`, `rolling_var`, `rolling_std` and `rolling(f, x, k)`, with
   `partial = true` for the first `k - 1` rows. A window holds the `k` rows that end at the

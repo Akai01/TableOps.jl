@@ -96,7 +96,7 @@ about 12 ms) *(own choice)*.
 | `INNER/LEFT/RIGHT/FULL JOIN` | `inner_join`, `left_join`, `right_join`, `full_join` |
 | `CROSS JOIN` | `cross_join` |
 | `WHERE x IN (SELECT …)` | `semi_join` |
-| `WHERE x NOT IN (SELECT …)` | `anti_join` |
+| `WHERE NOT EXISTS (SELECT …)` | `anti_join` |
 | `UNION ALL` / `UNION` | `bind_rows` / `union` |
 | `INTERSECT` / `EXCEPT` | `intersect` / `setdiff` |
 | `CASE WHEN` | `case_when` |
@@ -500,6 +500,9 @@ bind_rows(ts...; id = nothing)           bind_cols(ts...)
   *(own choice; pandas' `nunique` skips it)*.
 - **Joins:** `missing` keys never match (as SQL `NULL`); `match_missing = true`
   makes them match. `NaN` keys are ordinary values and match each other.
+  `anti_join` keeps a row whose key is `missing`, as `NOT EXISTS` does; SQL's
+  `NOT IN` returns no row at all when the subquery holds a `NULL`, which
+  `anti_join` never does.
 - **Key equality** (grouping, `distinct`, joins, set operations) is Julia's
   `isequal`, except that `-0.0` and `0.0` are the same key, as they are the same
   number *(own choice)*.
@@ -620,16 +623,63 @@ Every verb has a documented, deterministic output order.
 
 - `by` is required: `by = :id`, `by = [:a, :b]`, or `by = [:a => :b]` when the
   key has a different name on the right. Without it the error lists the columns
-  the two tables share *(own choice: no silent natural join)*.
+  the two tables share *(own choice: no silent natural join)*. A column name
+  twice in `by`, or a name that a table lacks, is an error naming the table and
+  its columns.
+- **Matching.** Keys are equal as `isequal` says (see Missing values): a
+  `missing` key matches nothing unless `match_missing = true`, `NaN` matches
+  `NaN`, `-0.0` matches `0.0` (equal by IEEE 754; Goldberg, 1991). A key that
+  is a `Vector{Any}` is compared by `isequal` too, so `1` matches `1.0`.
+- **Key types.** The two key columns of a pair combine by the rule in Lengths and
+  types: `Int` with `Float64` is `Float64` and an integer without an exact
+  `Float64` is an error (a silent rounding would match unequal numbers); `Bool`,
+  `Symbol`, and text with numbers do not combine. In a join, two different text
+  types (`String`, `SubString`, the strings that CSV.jl and InlineStrings.jl
+  give) combine to `String` *(own choice; the general rule leaves text types
+  apart, and a join must accept the tables that readers produce)*.
 - **Many-to-many joins must be declared.** By default a join where a key value
   is duplicated on both sides is an error showing one such key, because it
   multiplies rows, a common source of silently wrong results. Declare
-  `relationship = :many_to_many` to allow it. `:one_to_one`, `:one_to_many` and
-  `:many_to_one` are checked against the data when given; the first word is the
-  left table (`:one_to_many`: left keys unique, right keys may repeat).
+  `relationship = :many_to_many` to allow it, which is unchecked.
+- **Declared relationships.** `:one_to_one`, `:one_to_many` and `:many_to_one`
+  (the cardinalities of Chen, 1976) are checked against the whole key column of
+  the table that is called one (the first word is the left table:
+  `:one_to_many` needs unique left keys), whether
+  or not a row finds a match, as pandas and polars check `validate` *(own
+  choice; dplyr checks only the matched rows)*. Rows with a `missing` key do not
+  count unless `match_missing = true`.
 - Output columns: the left table's columns, then the right table's non-key
   columns. Key columns appear once, under the left names. `semi_join` and
-  `anti_join` return the left columns only.
+  `anti_join` return the left columns only and take neither `relationship` nor
+  `suffix`.
+- **Key column type.** The combined type of the pair; it holds `missing` when
+  either column can, except in an `inner_join` that does not match `missing`,
+  where no row has a missing key. A row that matches keeps the left value; an
+  unmatched row of `y` in `right_join` and `full_join` has its own key.
+- **Types decide, not values.** A column of `y` in `left_join` and `full_join`,
+  and a column of `x` in `right_join` and `full_join`, is `Union{Missing,T}`
+  whether or not a row is unmatched, so the schema does not depend on the data
+  (SQL's rule; pandas changes the dtype by the data, polars keeps null in every
+  type) *(own choice)*. The left columns and the key columns of `x` are shared
+  with the input when the rows are unchanged, as the Memory rules say.
+- **Suffixes.** A non-key column of `x` that a non-key column of `y` also has gets
+  `suffix[1]`; a non-key column of `y` that any column of `x` has, a key
+  included, gets `suffix[2]`. Two columns with one name after that are an error,
+  as in pandas and polars, never silently repaired *(own choice; dplyr appends
+  more suffixes)*. `suffix = ("", "_y")` leaves the left names as they are.
+- **Order.** See Order: left order, the matches of a row in right order, then
+  the unmatched rows of `y` in right order. `cross_join` goes through `x`, and
+  for each row through `y`.
+- **Grouped `x`.** `inner_join`, `left_join`, `semi_join` and `anti_join` keep
+  the groups and the group columns; `right_join`, `full_join` and `cross_join`
+  are errors that say to call `ungroup` first, because a new row has no group.
+  A grouped `y` is a plain table.
+- **`cross_join`** takes `suffix` and no key. The result must fit in memory: when
+  `rows * 8 * (columns + 2)` exceeds `Sys.total_memory()` it is an error before
+  anything is allocated, also for a many-to-many join, naming the size and
+  suggesting a key, a filter or `semi_join` *(own choice; a result that kills
+  the process is the worst error)*.
+- **`anti_join`** is `NOT EXISTS`, not `NOT IN`; see Missing values.
 
 ### Memory
 
@@ -730,7 +780,8 @@ p |> group_by(:region) |> summarize(sales = sum(sales))   # new panel, id = :reg
   the id and time columns unchanged and every (id, time) pair is still unique.
   Verbs that can duplicate rows (`slice(p, [1, 1])`, `slice_sample(…; replace = true)`,
   joins, `bind_rows`) check uniqueness again and raise an error naming the duplicate
-  and the fix. The rows of a panel stay in id-then-time order, so `slice`, `slice_min`,
+  and the fix (in a join, the (id, time) pair and the row that repeats). The
+  rows of a panel stay in id-then-time order, so `slice`, `slice_min`,
   `slice_max` and `slice_sample` return the chosen rows in that order, not ranked or
   shuffled *(own choice; a panel never holds its rows in another order)*.
 - **Errors at the verb that would break the panel**, naming the fix
@@ -948,7 +999,15 @@ measurably reduces how much people explore their data.
   on each group. A new fast path is one method of `grouped_reduce`.
 - **Gather once.** `where`, `slice_*` and joins build a row index first, then
   copy each column once; no verb iterates rows as `NamedTuple`s.
-- **Joins** are hash joins on the encoded keys, built on the smaller table.
+- **Joins** are hash joins on the encoded keys, built on the smaller table
+  (Shapiro, 1986; Graefe, 1993). Each key column becomes dense integer codes, 0
+  for a key that cannot match; integer columns whose range is small use a direct
+  table, the others a `Dict`; two columns merge into one code, and a pair whose
+  product would overflow uses a tuple `Dict`. The one table is built once and the
+  other probed, in a single thread: a shared, non-partitioned table is
+  competitive with partitioned joins on one machine (Blanas et al., 2011), and
+  partitioning, which wins on many cores (Schuh et al., 2016), waits for the
+  threading phase.
 - **Sorting** uses Julia's stable `sortperm`; several keys are encoded first.
 - **Threads** are used only when Julia has more than one and the input is large.
   Results are identical for every thread count: chunk sizes are fixed and
@@ -1053,6 +1112,16 @@ Used to verify the decisions above.
 - Kaufman, S., Rosset, S., Perlich, C. & Stitelman, O. (2012). Leakage in data mining:
   formulation, detection, and avoidance. *ACM TKDD* 6(4), article 15.
   doi:10.1145/2382577.2382579
+- Shapiro, L. D. (1986). Join processing in database systems with large main
+  memories. *ACM TODS* 11(3), 239-264. doi:10.1145/6314.6315
+- Blanas, S., Li, Y. & Patel, J. M. (2011). Design and evaluation of main memory hash
+  join algorithms for multi-core CPUs. *SIGMOD*. doi:10.1145/1989323.1989328
+- Schuh, S., Chen, X. & Dittrich, J. (2016). An experimental comparison of thirteen
+  relational equi-joins in main memory. *SIGMOD*, 1961-1976. doi:10.1145/2882903.2882917
+- Chen, P. P. (1976). The entity-relationship model: toward a unified view of data.
+  *ACM TODS* 1(1), 9-36. doi:10.1145/320434.320440
+- Goldberg, D. (1991). What every computer scientist should know about floating-point
+  arithmetic. *ACM Computing Surveys* 23(1), 5-48. doi:10.1145/103162.103163
 - Leis, V., Kundhikanjana, K., Kemper, A. & Neumann, T. (2015). Efficient processing of
   window functions in analytical SQL queries. *PVLDB* 8(10), 1058-1069.
   doi:10.14778/2794367.2794375

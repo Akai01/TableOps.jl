@@ -231,3 +231,35 @@ end
     gap = PanelTable(df; id = :store, time = :date)
     @test DataFrames.DataFrame(fill_gaps(gap; step = 1)).date == [1, 2, 3]
 end
+
+@testset "compat: joins" begin
+    csv = Table(CSV.File(IOBuffer("k,v\nab,1\ncd,2\nef,3\n")))
+    t = Table(; k = ["ab", "zz", "ef"], w = [1.5, 2.5, 3.5])
+    # text keys of any string type match
+    r = left_join(csv, t; by = :k)
+    @test r isa Table && r.k == ["ab", "cd", "ef"] && eltype(r.k) == String
+    @test isequal(r.w, [1.5, missing, 3.5]) && r.v == [1, 2, 3]
+    @test eltype(inner_join(csv, csv; by = :k, suffix = ("_l", "_r")).k) == eltype(csv.k)
+
+    a = IOBuffer(); Arrow.write(a, Table(; k = ["cd", "ab"], n = [20, 10])); seekstart(a)
+    ta = Table(Arrow.Table(a))
+    r = inner_join(ta, csv; by = :k)
+    @test r.k == ["cd", "ab"] && r.n == [20, 10] && r.v == [2, 1]
+
+    df = DataFrames.DataFrame(k = ["ab", "cd"], x = [1, 2])
+    r = left_join(df, t; by = :k)
+    @test r isa Table && r.x == [1, 2] && isequal(r.w, [1.5, missing])
+    @test isequal(DataFrames.DataFrame(r), DataFrames.DataFrame(k = ["ab", "cd"],
+        x = [1, 2], w = [1.5, missing]))
+    @test semi_join(df, t; by = :k).k == ["ab"] && anti_join(df, t; by = :k).k == ["cd"]
+    @test nrow(cross_join(df, DataFrames.DataFrame(z = [1, 2, 3]))) == 6
+    # rows of NamedTuples, and a DataFrame on the right
+    rows = [(k = "ab", y = 1), (k = "cd", y = 2)]
+    r = full_join(rows, DataFrames.DataFrame(k = ["cd", "ef"], z = [true, false]); by = :k)
+    @test r.k == ["ab", "cd", "ef"] && isequal(r.z, [missing, true, false])
+    @test isequal(r.y, [1, 2, missing])
+    # a joined table goes back out as a Tables.jl table
+    @test DataFrames.nrow(DataFrames.DataFrame(inner_join(df, t; by = :k))) == 1
+    io = IOBuffer(); Arrow.write(io, left_join(df, t; by = :k)); seekstart(io)
+    @test isequal(Table(Arrow.Table(io)).w, [1.5, missing])
+end

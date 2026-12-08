@@ -927,7 +927,10 @@ const _MODES = Dict{Symbol,Tuple{Symbol,Symbol}}(
     :slice_tail => (:value, :value), :slice_min => (:pick, :value),
     :slice_max => (:pick, :value), :slice_sample => (:value, :value),
     :group_by => (:pick, :value), :ungroup => (:value, :value), :tally => (:pick, :value),
-    :fill_gaps => (:value, :value))
+    :fill_gaps => (:value, :value), :inner_join => (:value, :value),
+    :left_join => (:value, :value), :right_join => (:value, :value),
+    :full_join => (:value, :value), :semi_join => (:value, :value),
+    :anti_join => (:value, :value), :cross_join => (:value, :value))
 
 function _split(verb::Symbol, args)
     m = _macroname(verb)
@@ -966,7 +969,8 @@ _recipe(mode::Symbol, verb::Symbol, x) =
 # Positional arguments the pipe form of a verb takes.
 const _PIPEARITY = Dict(:slice => 1, :slice_min => 1, :slice_max => 1, :pull => 1,
     :slice_head => 0, :slice_tail => 0, :slice_sample => 0, :ungroup => 0,
-    :fill_gaps => 0)
+    :fill_gaps => 0, :inner_join => 1, :left_join => 1, :right_join => 1,
+    :full_join => 1, :semi_join => 1, :anti_join => 1, :cross_join => 1)
 
 # Slice rows are plain Julia, so n() has no meaning.
 function _nofn(e)
@@ -1638,3 +1642,173 @@ julia> @tally(t, store).n
 ```
 """
 macro tally(args...) _expand(:tally, args) end
+
+"""
+    @inner_join(x, y; by = ...)
+    x |> @inner_join(y; by = ...)
+
+[`inner_join`](@ref) with the same arguments. The macro adds nothing to the function: `y`
+and the keyword values are ordinary Julia expressions, so a column is written as a Symbol
+(`by = :id`), never as a bare name. The first argument is the table when there are two
+tables; with one, the result is a function of a table, for `|>`.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> x = Table(; id = [1, 2], a = ["p", "q"]); y = Table(; id = [2, 3], b = [20, 30]);
+
+julia> nrow(@inner_join(x, y; by = :id))
+1
+
+julia> nrow(x |> @inner_join(y; by = :id))
+1
+```
+"""
+macro inner_join(args...) _expand(:inner_join, args) end
+
+"""
+    @left_join(x, y; by = ...)
+    x |> @left_join(y; by = ...)
+
+[`left_join`](@ref) with the same arguments. The macro adds nothing to the function: `y`
+and the keyword values are ordinary Julia expressions, so a column is written as a Symbol
+(`by = :id`), never as a bare name. The first argument is the table when there are two
+tables; with one, the result is a function of a table, for `|>`.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> x = Table(; id = [1, 2], a = ["p", "q"]); y = Table(; id = [2, 3], b = [20, 30]);
+
+julia> nrow(@left_join(x, y; by = :id))
+2
+
+julia> nrow(x |> @left_join(y; by = :id))
+2
+```
+"""
+macro left_join(args...) _expand(:left_join, args) end
+
+"""
+    @right_join(x, y; by = ...)
+    x |> @right_join(y; by = ...)
+
+[`right_join`](@ref) with the same arguments. The macro adds nothing to the function: `y`
+and the keyword values are ordinary Julia expressions, so a column is written as a Symbol
+(`by = :id`), never as a bare name. The first argument is the table when there are two
+tables; with one, the result is a function of a table, for `|>`.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> x = Table(; id = [1, 2], a = ["p", "q"]); y = Table(; id = [2, 3], b = [20, 30]);
+
+julia> nrow(@right_join(x, y; by = :id))
+2
+
+julia> nrow(x |> @right_join(y; by = :id))
+2
+```
+"""
+macro right_join(args...) _expand(:right_join, args) end
+
+"""
+    @full_join(x, y; by = ...)
+    x |> @full_join(y; by = ...)
+
+[`full_join`](@ref) with the same arguments. The macro adds nothing to the function: `y`
+and the keyword values are ordinary Julia expressions, so a column is written as a Symbol
+(`by = :id`), never as a bare name. The first argument is the table when there are two
+tables; with one, the result is a function of a table, for `|>`.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> x = Table(; id = [1, 2], a = ["p", "q"]); y = Table(; id = [2, 3], b = [20, 30]);
+
+julia> nrow(@full_join(x, y; by = :id))
+3
+
+julia> nrow(x |> @full_join(y; by = :id))
+3
+```
+"""
+macro full_join(args...) _expand(:full_join, args) end
+
+"""
+    @semi_join(x, y; by = ...)
+    x |> @semi_join(y; by = ...)
+
+[`semi_join`](@ref) with the same arguments. The macro adds nothing to the function: `y`
+and the keyword values are ordinary Julia expressions, so a column is written as a Symbol
+(`by = :id`), never as a bare name. The first argument is the table when there are two
+tables; with one, the result is a function of a table, for `|>`.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> x = Table(; id = [1, 2], a = ["p", "q"]); y = Table(; id = [2, 3], b = [20, 30]);
+
+julia> nrow(@semi_join(x, y; by = :id))
+1
+
+julia> nrow(x |> @semi_join(y; by = :id))
+1
+```
+"""
+macro semi_join(args...) _expand(:semi_join, args) end
+
+"""
+    @anti_join(x, y; by = ...)
+    x |> @anti_join(y; by = ...)
+
+[`anti_join`](@ref) with the same arguments. The macro adds nothing to the function: `y`
+and the keyword values are ordinary Julia expressions, so a column is written as a Symbol
+(`by = :id`), never as a bare name. The first argument is the table when there are two
+tables; with one, the result is a function of a table, for `|>`.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> x = Table(; id = [1, 2], a = ["p", "q"]); y = Table(; id = [2, 3], b = [20, 30]);
+
+julia> nrow(@anti_join(x, y; by = :id))
+1
+
+julia> nrow(x |> @anti_join(y; by = :id))
+1
+```
+"""
+macro anti_join(args...) _expand(:anti_join, args) end
+
+"""
+    @cross_join(x, y; suffix = ...)
+    x |> @cross_join(y; suffix = ...)
+
+[`cross_join`](@ref) with the same arguments. The macro adds nothing to the function: `y`
+and the keyword values are ordinary Julia expressions, so a column is written as a Symbol
+(`by = :id`), never as a bare name. The first argument is the table when there are two
+tables; with one, the result is a function of a table, for `|>`.
+
+# Examples
+```jldoctest
+julia> using TableOps
+
+julia> x = Table(; id = [1, 2], a = ["p", "q"]); y = Table(; id = [2, 3], b = [20, 30]);
+
+julia> @cross_join(Table(; a = [1, 2]), Table(; b = [3])).b
+2-element Vector{Int64}:
+ 3
+ 3
+
+julia> nrow(Table(; a = [1, 2]) |> @cross_join(Table(; b = [3])))
+2
+```
+"""
+macro cross_join(args...) _expand(:cross_join, args) end

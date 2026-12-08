@@ -22,6 +22,7 @@ glimpse
 - [Column verbs](columns.md)
 - [Row verbs](rows.md)
 - [Grouping](grouping.md)
+- [Joins](joins.md)
 - [Panels](panels.md)
 - [Helpers](helpers.md)
 - [Rolling windows](windows.md)

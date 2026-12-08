@@ -2117,3 +2117,104 @@ end
     @test TableOps._tablefits(2 * 10 + 1024, 10) && !TableOps._tablefits(2 * 10 + 1025, 10)
     @test TableOps._tablefits(Int128(1024), 0) && !TableOps._tablefits(typemax(Int128), 5)
 end
+
+ek2(l, r; mm = false) = TableOps.encode_keys(AbstractVector[l...], AbstractVector[r...];
+                                             match_missing = mm)
+
+@testset "encode_keys for two tables" begin
+    um(T) = Union{Missing,T}
+    # the smaller table is numbered; strangers get 0
+    @test ek2(([3, 1, 2, 1],), ([1, 4, 1, 3],)) == ([3, 1, 0, 1], [1, 2, 1, 3], 3)
+    @test ek2(([1, 2],), ([2, 2, 3, 1],)) == ([1, 2], [2, 2, 0, 1], 2)
+    # equal sizes: the right table is numbered
+    @test ek2(([1, 2],), ([1, 2],)) == ([1, 2], [1, 2], 2)
+    @test ek2((Int[],), ([1, 2],)) == (Int[], [0, 0], 0)
+    @test ek2(([1, 2],), (Int[],)) == ([0, 0], Int[], 0)
+    @test ek2((Int[],), (Int[],)) == (Int[], Int[], 0)
+    # a wide range of integers, a narrow one
+    @test ek2(([10^12, 5, 10^12],), ([5, 7],)) == ([0, 1, 0], [1, 2], 2)
+    @test ek2(([10^12, 5],), ([5, 7, 10^12],)) == ([1, 2], [2, 0, 1], 2)
+    @test ek2(([typemax(Int), typemin(Int)],), ([typemin(Int), 0, typemax(Int)],)) ==
+        ([1, 2], [2, 0, 1], 2)
+    @test ek2((UInt64[typemax(UInt64), 1],), (UInt64[1, 2, typemax(UInt64)],)) ==
+        ([1, 2], [2, 0, 1], 2)
+    @test ek2((Int8[-128, 127],), (Int8[127, 0, -128],)) == ([1, 2], [2, 0, 1], 2)
+    @test ek2(([true, false],), ([false, false, true],)) == ([1, 2], [2, 2, 1], 2)
+    # a stranger just outside the range is no match
+    @test ek2(([5, 6],), ([4, 7, 5, 6],)) == ([1, 2], [0, 0, 1, 2], 2)
+    # text, floats: NaN is a key, -0.0 and 0.0 are one
+    @test ek2((["b", "a", "b"],), (["a", "c"],)) == ([0, 1, 0], [1, 2], 2)
+    @test ek2(([NaN, 0.0, 1.5],), ([-0.0, NaN, 2.5, NaN],)) == ([1, 2, 3], [2, 1, 0, 1], 3)
+    @test ek2(([-0.0, 1.0],), ([0.0],)) == ([1, 0], [1], 1)
+    @test ek2(([Inf, -Inf],), ([-Inf, Inf, Inf],)) == ([1, 2], [2, 1, 1], 2)
+    # missing: code 0 unless match_missing
+    @test ek2((um(Int)[1, missing, 2],), (um(Int)[missing, 1],)) ==
+        ([1, 0, 0], [0, 1], 1)
+    @test ek2((um(Int)[1, missing, 2],), (um(Int)[missing, 1],); mm = true) ==
+        ([2, 1, 0], [1, 2], 2)
+    @test ek2((um(Int)[1, missing],), ([1, 2],)) == ([1, 0], [1, 2], 2)
+    @test ek2((um(String)["a", missing],), (um(String)[missing, "a"],); mm = true) ==
+        ([2, 1], [1, 2], 2)
+    @test ek2((um(Float64)[NaN, missing],), (um(Float64)[missing, NaN],)) ==
+        ([1, 0], [0, 1], 1)
+    @test ek2((Missing[missing, missing],), (Missing[missing],); mm = true) ==
+        ([1, 1], [1], 1)
+    @test ek2((Missing[missing, missing],), (Missing[missing],)) == ([0, 0], [0], 0)
+    # several columns: a pair is a key
+    l = ([1, 1, 2, 2], ["x", "y", "x", "z"])
+    r = ([1, 2, 2, 3], ["y", "x", "w", "x"])
+    @test ek2(l, r) == ([0, 1, 2, 0], [1, 2, 3, 4], 4)
+    lm = (um(Int)[1, missing, 2], ["x", "y", "x"])
+    rm = (um(Int)[missing, 2], ["y", "x"])
+    @test ek2(lm, rm) == ([0, 0, 1], [0, 1], 1)
+    @test ek2(lm, rm; mm = true) == ([0, 1, 2], [1, 2], 2)
+    @test ek2(([1, 1, 2], [1, 2, 1], [5, 5, 5]), ([2, 1], [1, 2], [5, 5])) ==
+        ([0, 2, 1], [1, 2], 2)
+    # more codes than a direct table holds: a Dict of pairs
+    big = ([i for i in 1:3000], [10^12 + i for i in 1:3000])
+    c = ek2(big, (reverse(big[1]), reverse(big[2])))
+    @test c == (collect(3000:-1:1), collect(1:3000), 3000)
+end
+
+@testset "encode_keys for two tables against a reference" begin
+    rng = StableRNG(11)
+    for trial in 1:60
+        nc = rand(rng, 1:3)
+        n, m = rand(rng, 0:40), rand(rng, 0:40)
+        hi = rand(rng, (2, 6, 50, 10^12))
+        kind = rand(rng, 1:3)
+        function mkcol(len)
+            v = [rand(rng) < 0.1 ? missing : rand(rng, 1:hi) for _ in 1:len]
+            kind == 1 ? Vector{Union{Missing,Int}}(v) :
+                kind == 2 ? Union{Missing,String}[
+                    ismissing(x) ? missing : "s$x" for x in v] :
+                Union{Missing,Float64}[ismissing(x) ? missing : x / 2 for x in v]
+        end
+        l = [mkcol(n) for _ in 1:nc]
+        r = [mkcol(m) for _ in 1:nc]
+        for mm in (false, true)
+            lc, rc, k = ek2(l, r; mm)
+            @test length(lc) == n && length(rc) == m
+            keyl(i) = Tuple(c[i] for c in l)
+            keyr(j) = Tuple(c[j] for c in r)
+            skip(key) = !mm && any(ismissing, key)
+            wrong = 0
+            for i in 1:n, j in 1:m
+                same = !skip(keyl(i)) && isequal(keyl(i), keyr(j))
+                wrong += (lc[i] > 0 && lc[i] == rc[j]) != same
+            end
+            @test wrong == 0
+            @test all(c -> 0 <= c <= k, lc) && all(c -> 0 <= c <= k, rc)
+            # built codes are dense; equal keys share one
+            built = m <= n ? rc : lc
+            @test sort!(unique(filter(>(0), built))) == collect(1:k)
+            keys = m <= n ? [keyr(j) for j in 1:m] : [keyl(i) for i in 1:n]
+            bad = 0
+            for a in eachindex(keys), b in eachindex(keys)
+                (built[a] > 0 && built[b] > 0) || continue
+                bad += isequal(keys[a], keys[b]) != (built[a] == built[b])
+            end
+            @test bad == 0
+        end
+    end
+end
