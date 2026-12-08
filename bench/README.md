@@ -11,3 +11,6 @@ julia --project=bench bench/run.jl
 `bench/run.jl` (added in the performance phase) builds synthetic tables from
 10³ to 10⁷ rows and measures load time, first-call time, run time and
 allocations for TableOps and DataFrames.jl. Results go to `bench/results.md`.
+
+`bench/window.jl` measures the rolling windows (sum, mean, minimum, maximum,
+variance, standard deviation and `rolling`) from 10⁴ to 10⁶ rows.

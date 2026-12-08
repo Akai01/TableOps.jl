@@ -47,8 +47,9 @@ write `keep_all = true`.
 
 `group_by(p, :region)` groups by a column that is not the id: `mutate`, `where` and
 `summarize` then run per group, and a window helper ([`window_function`](@ref) is `true`:
-`lag` and `lead`, the helpers that depend on the order of the rows) over a group that
-holds several series is an error, because a lag must not cross series. A rank depends on
+`lag`, `lead` and the `rolling_*` functions, the helpers that depend on the order of the
+rows) over a group that holds several series is an error, because a lag or a rolling
+window must not cross series. A rank depends on
 the values only, so `group_by(p, :date)` and `min_rank` is a cross-sectional rank and
 runs. The check sees a helper written as `:x => lag` (also `lag ∘ f` and
 `Base.Fix2(lag, 1)`), a helper that a macro expression calls
@@ -522,9 +523,9 @@ function _checkwindows(gp::GroupedTable{PanelTable}, specs::Vector{ColSpec}, ver
     _argerror(verb, "a window function runs over a group that mixes series",
         Text("group $(_grplabel((gp, g))) holds the series $(_serieslabel(p, s1)) and " *
              "$(_serieslabel(p, s2))"),
-        "A lag or lead must not cross series. Group by the id columns as well, " *
-        "group_by(p, $by), " * (verb === :summarize ? "" : "or summarize to the new " *
-        "level first, ") * "or call as_table first.")
+        "A lag, lead or rolling window must not cross series. Group by the id columns " *
+        "as well, group_by(p, $by), " * (verb === :summarize ? "" : "or summarize to " *
+        "the new level first, ") * "or call as_table first.")
 end
 _noarrange() = _argerror(:arrange, "a panel is always sorted by id, then time",
     Text("arrange on a PanelTable"),

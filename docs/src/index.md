@@ -24,5 +24,6 @@ glimpse
 - [Grouping](grouping.md)
 - [Panels](panels.md)
 - [Helpers](helpers.md)
+- [Rolling windows](windows.md)
 - [Macros](macros.md)
 - [Design](design.md)

@@ -575,8 +575,10 @@ case_when(args...; kw...) = _argerror(:case_when, "needs condition => value pair
 
 `true` if `f` is a window helper: a function of a whole column whose value in a row depends
 on the order of the rows of its group or series, on the row before or after it, so that it
-must not run over a group that mixes several series. These are [`lag`](@ref) and
-[`lead`](@ref); every other function gives `false`. The ranks ([`min_rank`](@ref),
+must not run over a group that mixes several series. These are [`lag`](@ref),
+[`lead`](@ref), [`rolling_sum`](@ref), [`rolling_mean`](@ref), [`rolling_min`](@ref),
+[`rolling_max`](@ref), [`rolling_var`](@ref), [`rolling_std`](@ref) and
+[`rolling`](@ref); every other function gives `false`. The ranks ([`min_rank`](@ref),
 [`ntile`](@ref) and the others) depend on the values of the group, not on the order of
 its rows (a tie goes by row order, which a panel fixes), so they give `false`. A
 [`PanelTable`](@ref) reads this trait to refuse a window helper over groups that mix series.

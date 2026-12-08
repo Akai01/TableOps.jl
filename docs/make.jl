@@ -14,12 +14,15 @@ catch
     false
 end
 
+# The design page is one long reference; allow its size.
+const sizes = (size_threshold_warn = 200 * 2^10, size_threshold = 300 * 2^10)
+
 const format = HAS_COMMIT ?
-    Documenter.HTML(prettyurls = get(ENV, "CI", nothing) == "true",
+    Documenter.HTML(; prettyurls = get(ENV, "CI", nothing) == "true",
                     canonical = "https://Akai01.github.io/TableOps.jl",
-                    repolink = REPO_URL) :
-    Documenter.HTML(prettyurls = get(ENV, "CI", nothing) == "true",
-                    edit_link = nothing, repolink = nothing)
+                    repolink = REPO_URL, sizes...) :
+    Documenter.HTML(; prettyurls = get(ENV, "CI", nothing) == "true",
+                    edit_link = nothing, repolink = nothing, sizes...)
 
 const repo_kwargs = HAS_COMMIT ?
     (repo = "$(REPO_URL)/blob/{commit}{path}#{line}",) :
@@ -39,6 +42,7 @@ makedocs(;
         "Grouping" => "grouping.md",
         "Panels" => "panels.md",
         "Helpers" => "helpers.md",
+        "Rolling windows" => "windows.md",
         "Macros" => "macros.md",
         "Design" => "design.md",
     ],

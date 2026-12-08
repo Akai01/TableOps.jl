@@ -640,7 +640,8 @@ end
 @testset "windows over groups that mix series" begin
     g = group_by(pm, :reg)                                      # reg n holds A and B
     e = "mutate: a window function runs over a group that mixes series. Got group " *
-        "reg = \"n\" holds the series store = \"A\" and store = \"B\". A lag or lead " *
+        "reg = \"n\" holds the series store = \"A\" and store = \"B\". A lag, lead or " *
+        "rolling window " *
         "must not cross series. Group by the id columns as well, group_by(p, :reg, " *
         ":store), or summarize to the new level first, or call as_table first."
     @test msg(() -> mutate(g; prev = :x => lag)) == e
@@ -651,7 +652,8 @@ end
     @test msg(() -> where(g, :x => lag)) == replace(e, "mutate:" => "where:")
     @test msg(() -> mutate(group_by(pm, :date); prev = :x => lag)) ==
         "mutate: a window function runs over a group that mixes series. Got group " *
-        "date = 1 holds the series store = \"A\" and store = \"B\". A lag or lead must " *
+        "date = 1 holds the series store = \"A\" and store = \"B\". A lag, lead or " *
+        "rolling window must " *
         "not cross series. Group by the id columns as well, group_by(p, :date, :store), " *
         "or summarize to the new level first, or call as_table first."
     # ranks use the values only: a cross-sectional rank runs
@@ -994,7 +996,8 @@ end
     # the window check reads the calls of an expression
     g = group_by(pm, :reg)
     e = "mutate: a window function runs over a group that mixes series. Got group " *
-        "reg = \"n\" holds the series store = \"A\" and store = \"B\". A lag or lead " *
+        "reg = \"n\" holds the series store = \"A\" and store = \"B\". A lag, lead or " *
+        "rolling window " *
         "must not cross series. Group by the id columns as well, group_by(p, :reg, " *
         ":store), or summarize to the new level first, or call as_table first."
     @test msg(() -> @mutate(g, prev = lag(x))) == e
@@ -1027,14 +1030,16 @@ end
     g = group_by(pm, :reg)
     e = "summarize: a window function runs over a group that mixes series. Got group " *
         "reg = \"n\", date = 1 holds the series store = \"A\" and store = \"B\". " *
-        "A lag or lead must not cross series. Group by the id columns as well, " *
+        "A lag, lead or rolling window must not cross series. Group by the id columns as " *
+        "well, " *
         "group_by(p, :reg, :store), or call as_table first."
     @test msg(() -> summarize(g; d = :x => lag)) == e
     @test msg(() -> summarize(g; d = :x => lead)) == e
     @test msg(() -> summarize(g, across(:x, lag))) == e
     @test msg(() -> @summarize(g, d = sum(x - lag(x; default = 0.0)))) == e
     eu = "summarize: a window function runs over a group that mixes series. Got group " *
-         "date = 1 holds the series store = \"A\" and store = \"B\". A lag or lead must " *
+         "date = 1 holds the series store = \"A\" and store = \"B\". A lag, lead or " *
+         "rolling window must " *
          "not cross series. Group by the id columns as well, group_by(p, :store), or " *
          "call as_table first."
     @test msg(() -> @summarize(pm, d = sum(x - lag(x; default = 0.0)))) == eu
@@ -1052,7 +1057,8 @@ end
 @testset "an interpolated function takes part in the window check" begin
     g = group_by(pm, :reg)
     e = "mutate: a window function runs over a group that mixes series. Got group " *
-        "reg = \"n\" holds the series store = \"A\" and store = \"B\". A lag or lead " *
+        "reg = \"n\" holds the series store = \"A\" and store = \"B\". A lag, lead or " *
+        "rolling window " *
         "must not cross series. Group by the id columns as well, group_by(p, :reg, " *
         ":store), or summarize to the new level first, or call as_table first."
     f = lag
@@ -1062,7 +1068,8 @@ end
     @test msg(() -> @summarize(g, y = sum($f(x)))) ==
         "summarize: a window function runs over a group that mixes series. Got group " *
         "reg = \"n\", date = 1 holds the series store = \"A\" and store = \"B\". " *
-        "A lag or lead must not cross series. Group by the id columns as well, " *
+        "A lag, lead or rolling window must not cross series. Group by the id columns as " *
+        "well, " *
         "group_by(p, :reg, :store), or call as_table first."
     f = lead
     @test msg(() -> @mutate(g, y = $f(x))) == e
@@ -1136,13 +1143,15 @@ TableOps.window_function(::typeof(prevflag)) = true
         time = :date)
     g = group_by(p, :reg)
     em = "mutate: a window function runs over a group that mixes series. Got group " *
-        "reg = \"n\" holds the series store = \"A\" and store = \"B\". A lag or lead " *
+        "reg = \"n\" holds the series store = \"A\" and store = \"B\". A lag, lead or " *
+        "rolling window " *
         "must not cross series. Group by the id columns as well, group_by(p, :reg, " *
         ":store), or summarize to the new level first, or call as_table first."
     ew = replace(em, "mutate:" => "where:")
     es = "summarize: a window function runs over a group that mixes series. Got group " *
         "reg = \"n\", date = 1 holds the series store = \"A\" and store = \"B\". " *
-        "A lag or lead must not cross series. Group by the id columns as well, " *
+        "A lag, lead or rolling window must not cross series. Group by the id columns as " *
+        "well, " *
         "group_by(p, :reg, :store), or call as_table first."
     @test msg(() -> @mutate(g, y = x |> lag)) == em
     @test msg(() -> @mutate(g, y = x |> lead)) == em
@@ -1208,13 +1217,15 @@ end
     Gs = group_by(P, :store)
     Gt = group_by(Table(g = ["a", "a", "b", "b"], x = [1.0, 2, 3, 4]), :g)
     em = "mutate: a window function runs over a group that mixes series. Got group " *
-        "region = \"R\" holds the series store = \"A\" and store = \"B\". A lag or lead " *
+        "region = \"R\" holds the series store = \"A\" and store = \"B\". A lag, lead or " *
+        "rolling window " *
         "must not cross series. Group by the id columns as well, group_by(p, :region, " *
         ":store), or summarize to the new level first, or call as_table first."
     ew = replace(em, "mutate:" => "where:")
     es = "summarize: a window function runs over a group that mixes series. Got group " *
         "region = \"R\", date = 1 holds the series store = \"A\" and store = \"B\". " *
-        "A lag or lead must not cross series. Group by the id columns as well, " *
+        "A lag, lead or rolling window must not cross series. Group by the id columns as " *
+        "well, " *
         "group_by(p, :region, :store), or call as_table first."
     ds = [missing, 1.0, 2.0, missing, 10.0, 20.0]
     dt = [missing, 1.0, missing, 3.0]
@@ -1278,13 +1289,15 @@ end
     Gs = group_by(P, :store)
     Gt = group_by(Table(g = ["a", "a", "b", "b"], x = [1.0, 2, 3, 4]), :g)
     em = "mutate: a window function runs over a group that mixes series. Got group " *
-        "region = \"R\" holds the series store = \"A\" and store = \"B\". A lag or lead " *
+        "region = \"R\" holds the series store = \"A\" and store = \"B\". A lag, lead or " *
+        "rolling window " *
         "must not cross series. Group by the id columns as well, group_by(p, :region, " *
         ":store), or summarize to the new level first, or call as_table first."
     ew = replace(em, "mutate:" => "where:")
     es = "summarize: a window function runs over a group that mixes series. Got group " *
         "region = \"R\", date = 1 holds the series store = \"A\" and store = \"B\". " *
-        "A lag or lead must not cross series. Group by the id columns as well, " *
+        "A lag, lead or rolling window must not cross series. Group by the id columns as " *
+        "well, " *
         "group_by(p, :region, :store), or call as_table first."
     ds = [missing, 1.0, 2.0, missing, 10.0, 20.0]
     dt = [missing, 1.0, missing, 3.0]
@@ -1318,12 +1331,14 @@ end
     Gs = group_by(P, :store)
     Gt = group_by(Table(g = ["a", "a", "b", "b"], x = [1.0, 2, 3, 4]), :g)
     em = "mutate: a window function runs over a group that mixes series. Got group " *
-        "region = \"R\" holds the series store = \"A\" and store = \"B\". A lag or lead " *
+        "region = \"R\" holds the series store = \"A\" and store = \"B\". A lag, lead or " *
+        "rolling window " *
         "must not cross series. Group by the id columns as well, group_by(p, :region, " *
         ":store), or summarize to the new level first, or call as_table first."
     es = "summarize: a window function runs over a group that mixes series. Got group " *
         "region = \"R\", date = 1 holds the series store = \"A\" and store = \"B\". " *
-        "A lag or lead must not cross series. Group by the id columns as well, " *
+        "A lag, lead or rolling window must not cross series. Group by the id columns as " *
+        "well, " *
         "group_by(p, :region, :store), or call as_table first."
     @test msg(() -> @mutate(G, d = only(map(TableOps.lag, [x])))) == em
     @test msg(() -> @summarize(G, s = sum(coalesce.(only(map(TableOps.lead, [x])),
@@ -1869,4 +1884,79 @@ Base.:+(t::Int, h::Hop) = t + h.n
     @test @inferred(TableOps._gridtime(Float64, 0.5, 1, 3)) === 3.5
     @test @inferred(TableOps._gridtime(D.Date, D.Date(2020, 1, 31), D.Month(1), 1)) ===
         D.Date(2020, 2, 29)
+end
+
+@testset "rolling windows over groups that mix series" begin
+    g = group_by(pm, :reg)                                      # reg n holds A and B
+    em = "mutate: a window function runs over a group that mixes series. Got group " *
+        "reg = \"n\" holds the series store = \"A\" and store = \"B\". A lag, lead or " *
+        "rolling window must not cross series. Group by the id columns as well, " *
+        "group_by(p, :reg, :store), or summarize to the new level first, or call " *
+        "as_table first."
+    ew = replace(em, "mutate:" => "where:")
+    es = "summarize: a window function runs over a group that mixes series. Got group " *
+        "reg = \"n\", date = 1 holds the series store = \"A\" and store = \"B\". " *
+        "A lag, lead or rolling window must not cross series. Group by the id columns " *
+        "as well, group_by(p, :reg, :store), or call as_table first."
+    gs = group_by(pm, :reg, :store)
+    for f in (rolling_sum, rolling_mean, rolling_min, rolling_max, rolling_var, rolling_std)
+        h = Base.Fix2(f, 2)
+        # spec function, composed, across, where, summarize
+        @test msg(() -> mutate(g; r = :x => h)) == em
+        @test msg(() -> mutate(g; z = 1, r = :x => h)) == em
+        @test msg(() -> mutate(g; r = :x => h ∘ identity)) == em
+        @test msg(() -> mutate(g, across(:x, h))) == em
+        @test msg(() -> mutate(g, across(:x, (a = sum, b = h)))) == em
+        @test msg(() -> where(g, :x => (coalesce ∘ h))) == ew
+        @test msg(() -> summarize(g; r = :x => h)) == es
+        @test msg(() -> summarize(g, across(:x, h))) == es
+        # the macro: interpolated, aliased, piped or mapped
+        @test msg(() -> @mutate(g, r = $f(x, 2))) == em
+        @test msg(() -> @mutate(g, r = $f(x, 2; partial = true))) == em
+        @test msg(() -> @mutate(g, r = x |> $h)) == em
+        @test msg(() -> @mutate(g, r = only(map($h, [x])))) == em
+        @test msg(() -> @mutate(g, r = ($h ∘ identity)(x))) == em
+        @test msg(() -> @mutate(g, r = begin a = $f; a(x, 2) end)) == em
+        @test msg(() -> @where(g, coalesce.($f(x, 2) .> 1, false))) == ew
+        @test msg(() -> @summarize(g, r = sum(coalesce.($f(x, 2), 0.0)))) == es
+        # grouped by the id too: one series, so it runs
+        want = [missing, f([1.0, 2.0], 2)[2], f([2.0, 4.0], 2)[2], missing,
+            f([10.0, 20.0], 2)[2]]
+        wgs = [want[1:4]; missing]                      # B is split in two groups
+        @test isequal(mutate(gs; r = :x => h).r, wgs)
+        @test isequal(@mutate(gs, r = $f(x, 2)).r, wgs)
+        @test isequal(@mutate(group_by(pm, :store), r = $f(x, 2)).r, want)
+        @test isequal(@mutate(pm, r = $f(x, 2)).r, want)
+        @test isequal(mutate(pm; r = :x => h).r, want)
+    end
+    # the names written in a macro expression
+    @test msg(() -> @mutate(g, r = rolling_mean(x, 2))) == em
+    @test msg(() -> @mutate(g, r = rolling_sum(x, 3; partial = true))) == em
+    @test msg(() -> @mutate(g, z = x - rolling_max(x, 2))) == em
+    @test msg(() -> (g |> @mutate(z = rolling_var(x, 2)))) == em
+    @test msg(() -> @mutate(g, r = rolling(sum, x, 2))) == em
+    @test msg(() -> @mutate(g, r = rolling(w -> sum(w), x, 2; partial = true))) == em
+    @test msg(() -> @mutate(g, across(x, Base.Fix2(rolling_mean, 2)))) == em
+    @test msg(() -> @where(g, coalesce.(rolling_sum(x, 2) .> 1, false))) == ew
+    @test msg(() -> @summarize(g, r = sum(coalesce.(rolling_mean(x, 2), 0.0)))) == es
+    @test msg(() -> @summarize(g, r = last(rolling(sum, x, 2)))) == es
+    @test msg(() -> mutate(group_by(pm, :date); r = :x => Base.Fix2(rolling_sum, 2))) ==
+        "mutate: a window function runs over a group that mixes series. Got group " *
+        "date = 1 holds the series store = \"A\" and store = \"B\". A lag, lead or " *
+        "rolling window must not cross series. Group by the id columns as well, " *
+        "group_by(p, :date, :store), or summarize to the new level first, or call " *
+        "as_table first."
+    # no mixed group, no refusal
+    p0 = PanelTable((t = [1, 2, 3, 4], x = [1.0, 2.0, 4.0, 8.0]); time = :t)
+    @test isequal(@mutate(p0, r = rolling_mean(x, 2)).r, [missing, 1.5, 3.0, 6.0])
+    @test @mutate(g, r = sum(x)).r == [17.0, 17.0, 17.0, 17.0, 20.0]
+    # an unmarked user function runs, as for lag
+    @test mutate(g; r = :x => (x -> rolling_sum(x, 2))) isa GroupedTable{PanelTable}
+    # an ungrouped panel runs them per series
+    @test isequal(@mutate(pm, r = rolling(sum, x, 2)).r, [missing, 3.0, 6.0, missing, 30.0])
+    @test isequal(mutate(pm; r = :x => Base.Fix2(rolling_sum, 3)).r,
+        [missing, missing, 7.0, missing, missing])
+    @test @mutate(pm, r = rolling_sum(x, 3; partial = true)).r ==
+        [1.0, 3.0, 7.0, 10.0, 30.0]
+    @test @where(pm, coalesce.(rolling_sum(x, 2) .> 5, false)).x == [4.0, 20.0]
 end

@@ -716,10 +716,10 @@ p |> group_by(:region) |> summarize(sales = sum(sales))   # new panel, id = :reg
   inside a macro expression is read), and neither is a helper stored inside a container
   in a variable (`fs = (lag,); fs[1](x)`); the docs say so and recommend the window
   helpers. A window helper is one whose value in a row depends on the order of the
-  rows (`lag`, `lead`, and the `rolling_*` of Phase 8), so `window_function` is true for
-  those only; the ranks depend on the values of the group and break ties by the fixed
-  panel order, so a cross-sectional rank (`group_by(p, :date)`, then `min_rank`) is
-  allowed *(own choice)*.
+  rows (`lag`, `lead`, the `rolling_*` functions and `rolling`), so `window_function`
+  is true for those only; the ranks depend on the values of the group and break ties by
+  the fixed panel order, so a cross-sectional rank (`group_by(p, :date)`, then
+  `min_rank`) is allowed *(own choice)*.
 - **`summarize` on a panel** summarizes per group *and per time point*. The
   result is a new `PanelTable` whose id is the group columns other than the time
   column (no groups: a single series), with the id columns first, then the time, then
@@ -774,13 +774,132 @@ later.
 
 ## Windows
 
-`rolling_mean(x, k)` and the others are trailing windows: the value at row `i`
-uses rows `i-k+1` to `i`. The first `k-1` values are `missing` unless
-`partial = true`. `rolling(f, x, k)` applies any function to each window. Sums,
-means, minima and maxima run in O(n) (running sums, a monotonic queue); variance
-and standard deviation use a numerically stable update and are tested against
-direct computation. For forecasting features, combine with `lag` so that the
-window ends before the current row.
+`rolling_sum`, `rolling_mean`, `rolling_min`, `rolling_max`, `rolling_var`, `rolling_std`
+and `rolling(f, x, k)` are functions of whole columns: a grouped `mutate` runs them once
+per group and a panel once per series, so a window never crosses a group or a series.
+Each is a window helper (`window_function` is `true`), because its value in a row depends
+on the order of the rows. The rule for every result is that it equals the direct
+computation of the function on the window: `isequal` where the arithmetic is exact
+(integers, minima, maxima, `missing`, `NaN`), and within a stated bound of the exact value
+for floating-point sums and variances.
+
+- **Trailing windows.** The value at row `i` uses rows `i-k+1` to `i`. The first `k-1`
+  rows are `missing`, because their window is not full, unless `partial = true`, which
+  uses the rows there are (SQL `ROWS BETWEEN k-1 PRECEDING AND CURRENT ROW`; pandas
+  `min_periods = 1`, polars `min_samples = 1`). A mean divides by the rows the window has.
+  For a window that ends before the current row (forecasting features) the user applies
+  `lag`.
+- **`k`** is an integer of at least 1; `Bool`, a float (even `2.0`), `missing` and any other
+  type are errors, and so are 0 and negative values: a window holds the current row, and
+  a window of no rows has no minimum or mean (pandas and polars accept 0 and return
+  sums of nothing) *(own choice)*. `k = 1` is the row alone. A `k` above the length of the
+  column (or of a group) is not an error, because groups shorter than `k` are routine: no
+  window is full, so the result is `missing` unless `partial = true`.
+- **`missing` and `NaN` propagate.** A window that holds a `missing` gives `missing`, also
+  with `partial = true`; the first full window after it is exact again. A `NaN` gives
+  `NaN` in sum, mean, variance, minimum and maximum, as Julia's `sum`, `minimum` and
+  `var` do. Nothing is skipped silently: SQL's window `SUM` skips `NULL`, while pandas and
+  polars with their default minimum number of observations, and slider with
+  `.complete = TRUE`, give a missing result, as here (pandas treats `NaN` as missing,
+  which Julia does not). To skip, the user writes `rolling(w -> sum(skipmissing(w)), x, k)`.
+- **Types.** `x` holds `Bool`, `Int8`–`Int64`, `UInt8`–`UInt64`, `Float16`, `Float32` or
+  `Float64`, with or without `missing` (`rolling_min` and `rolling_max` take any element
+  type that `isless` compares, strings and dates included); any other type is an error that
+  names `rolling(f, x, k)`, which takes any type *(own choice)*. The result type is decided
+  by the types, not the values, as for `lag`: `Union{Missing,T}` when `x` can hold
+  `missing` or `partial = false` (even if `k = 1`, so that the type does not depend on `k`),
+  else `T`; a column of only `missing` gives `Vector{Missing}`. `rolling_sum` has the type
+  of `sum` (`Int` for `Bool` and the integers, `UInt` for unsigned ones, the float type for
+  floats), `rolling_mean`, `rolling_var` and `rolling_std` the float type of `x`
+  (`Float64` for integers), `rolling_min` and `rolling_max` the element type of `x`.
+- **Integer sums are exact or an error.** Julia's `sum` wraps around on overflow and polars
+  does the same in its rolling sum; pandas turns integers into floats; SQLite stops with
+  "integer overflow". Here the sum is kept in 128 bits and a window sum that does not fit
+  the result type is an `ArgumentError` naming the window and the fix (convert to `Float64`)
+  *(own choice, as SQL)*.
+- **Floating-point sums** are a running sum with compensation (Neumaier 1974), kept for
+  the finite values only; `NaN`, `Inf` and `-Inf` are counted as they enter and leave, so a
+  window that holds a `NaN` gives `NaN`, one that holds `Inf` and `-Inf` gives `NaN`, one
+  with only `Inf` gives `Inf`, and the window after they have left is exact again (a plain
+  running sum turns `Inf - Inf` into `NaN` for good). Every `k` rows, and whenever the
+  running sum is not finite, the sum is recomputed from the window, so the error never
+  grows with the length of the series. The compensation is itself kept as a sum of two
+  floats, and a bound on the rounding left in its second part is kept as well: the sum is
+  recomputed when that bound passes `eps/2` of the result, so a large value that left a
+  few rows ago cannot swamp a small window sum, and a series that repeats with a period
+  that sums to zero (seasonal factors, a sine wave) still costs O(n), not O(n k). The
+  exception is a window whose sum cancels to (nearly) zero while mixing very different
+  scales (amounts of `1e8` and `1e-4` that are later reversed): the bound may not be met
+  and the sum is recomputed, O(k) for each such window, so O(n k) at worst (measured: 8 s
+  for 10^6 rows and `k = 4800`). Realistic data such as prices, seasonal factors,
+  differenced series and sparse ledgers stays O(n).
+  Against the exact sum the result is within `4 eps` of the sum of the absolute values of
+  the window in the tests (the error of a direct `sum` is of that size); a large value
+  that has left the window leaves no trace, where pandas and polars, run on a series with
+  `1e12` spikes among values near 1, gave relative errors above 1 in the quiet windows
+  (the rounding of the spike).
+  A window sum of zero is `0.0`, never `-0.0`, where `sum([-0.0, -0.0])` is `-0.0` (the
+  two are `==`) *(own choice)*.
+  Float32 and Float16 are summed in `Float64` and rounded once. A partial sum that
+  overflows does not make the result `Inf`: when the running sum is not finite, the window
+  is summed again with its values scaled down by a power of two, so a sum that fits gives
+  a finite result. `Inf` or `-Inf` appears when the exact sum is within about one unit in
+  the last place of `floatmax` or beyond, as IEEE 754 overflow does at that threshold; the
+  plain `sum` of such a window, which adds left to right, can give `Inf` for a finite sum
+  *(own choice)*.
+  The mean is that sum divided by the row count, and is within `4 eps` of the sum of the
+  absolute values of the window divided by the row count when the window's sum is finite (a
+  result in a subnormal or `Float16` range is limited by the precision of its type). A
+  window whose sum overflows gives `Inf`, as `Statistics.mean([M, M, M])` with
+  `M = floatmax()` does, even when the mean would fit *(own choice)*.
+- **Minimum and maximum** keep a queue of candidates (a monotonic queue, Lemire 2006), so
+  the cost is O(n) whatever `k` is and no window is allocated. The order is `isless`
+  with `NaN` taken out: a window with a `NaN` gives `NaN`, as `minimum` and `maximum`
+  do (and pandas and polars); `-0.0` is smaller than `0.0`, as `minimum` and `maximum` say
+  (pandas and polars give either, by position) *(own choice)*. A type without order is an
+  error.
+- **Variance and standard deviation** are the sample variance, divisor `n - 1`, as
+  `Statistics.var`. A window of one row (`k = 1`, or the first row of a `partial` window)
+  gives `NaN`, as `var([5.0])`: the variance of one value is not defined, and the answer is
+  not `missing`, which would mean a value is absent *(own choice; pandas and polars give a
+  missing value, SQL `VAR_SAMP` gives `NULL`)*. A window that holds `NaN`, `Inf` or `-Inf`
+  gives `NaN`. The algorithm is Welford's update (1962) in both directions, on values
+  shifted by a recent mean of the window, with a running bound on its own rounding
+  error (Higham 2002, running error analysis); where the bound passes `1e-11` of the
+  variance (a large value that has just left, equal values, a mean that moves quickly) the
+  window is recomputed with the corrected two-pass formula (Chan, Golub and LeVeque 1983).
+  Results are within `1e-10` of the exact variance, relative, in the tests (offset `1e9`
+  with noise `1e-3`, spikes of `1e16`, trends); pandas and polars were observed to lose up
+  to `5e-4` on the offset data, and `Statistics.var` of a window loses about `1e-5` there,
+  so the tests compare with the exact variance (a high-precision two-pass computation
+  written in the test) and, on well-conditioned data, with `Statistics.var`. A result is
+  never negative; a window of equal values gives exactly `0.0` where `var` gives a rounding
+  residue such as `3e-31`.
+- **`rolling(f, x, k)`** calls `f` on each window as a plain `Vector` (a copy that is
+  refilled for every row, so `f` can neither damage `x` nor keep the window; a function
+  whose name ends in `!` is refused as in a specification). `f` sees the `missing` values
+  and decides what to do with them, and gets the shorter windows with `partial = true`. It
+  must return one value per window; a vector, a table, a tuple or other value that is not
+  a single value, and `nothing`, are errors naming the row. The results combine as in
+  `mutate`: integers with floats make floats, `missing` adds `Missing`, any other mix is
+  an error; a result with no value is a `Vector{Missing}`. It costs `f` plus a copy of the
+  window per row.
+- **Groups and panels.** Groups and series shorter than `k` give `missing` (or the partial
+  windows). Over a group that mixes several series of a panel the window functions are
+  refused by the check described under Panels. A row window is a window of periods only
+  if the series has no gaps: on a series with gaps, `rolling_mean(x, 7)` averages the
+  last seven rows, which may span more than seven periods, the same as `lag` takes the
+  row before and not the period before. Time is never guessed: the user writes the gaps
+  with `fill_gaps` and a window that holds a filled row is `missing` (tsibble's route:
+  `fill_gaps` and then a window; pandas, polars and slider's `slide_index` have windows
+  given in time units, `"7D"`, which would be new API, a time unit for every kind of time
+  column and a rule for rows with the same time; they are not needed for a correct
+  result and are left for later) *(own choice)*.
+- **Performance.** Minimum and maximum are O(n), and so are sum and mean on realistic data
+  (O(n k) at worst, see above), with one allocation of the result; variance and standard
+  deviation are O(n) plus an O(k) recomputation for the windows where the error bound asks
+  for it, which on data with offset or trend is a few windows in a thousand.
+  `bench/window.jl` measures all of them from 10⁴ to 10⁶ rows.
 
 ## Errors
 
@@ -937,3 +1056,14 @@ Used to verify the decisions above.
 - Leis, V., Kundhikanjana, K., Kemper, A. & Neumann, T. (2015). Efficient processing of
   window functions in analytical SQL queries. *PVLDB* 8(10), 1058-1069.
   doi:10.14778/2794367.2794375
+- Neumaier, A. (1974). Rundungsfehleranalyse einiger Verfahren zur Summation endlicher
+  Summen. *ZAMM* 54(1), 39-51. doi:10.1002/zamm.19740540106
+- Welford, B. P. (1962). Note on a method for calculating corrected sums of squares and
+  products. *Technometrics* 4(3), 419-420.
+- Chan, T. F., Golub, G. H. & LeVeque, R. J. (1983). Algorithms for computing the sample
+  variance: analysis and recommendations. *The American Statistician* 37(3), 242-247.
+  doi:10.1080/00031305.1983.10483115
+- Higham, N. J. (2002). *Accuracy and Stability of Numerical Algorithms*, 2nd ed. SIAM.
+  doi:10.1137/1.9780898718027
+- Lemire, D. (2006). Streaming maximum-minimum filter using no more than three comparisons
+  per element. *Nordic Journal of Computing* 13(4), 328-339.

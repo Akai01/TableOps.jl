@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Rolling windows for `mutate`, `where` and `summarize`: `rolling_sum`, `rolling_mean`,
+  `rolling_min`, `rolling_max`, `rolling_var`, `rolling_std` and `rolling(f, x, k)`, with
+  `partial = true` for the first `k - 1` rows. A window holds the `k` rows that end at the
+  current row; a `missing` or `NaN` in a window propagates. Minima and maxima are O(n), sums
+  and means O(n) on realistic data (O(n·k) at worst, for windows that cancel while mixing
+  very different scales); float sums are compensated and keep `Inf` and `NaN` from leaking
+  into later windows; integer sums are exact or an error; variances are accurate on data
+  with a large offset or a large value that has left the window. They run once per group and
+  per series, are window helpers (`window_function` is `true`), and a panel refuses them
+  over groups that mix series; the message now reads "A lag, lead or rolling window must not
+  cross series."
 - `PanelTable(x; id, time)`, a table of time series sorted by id and time, with
   `panel_id`, `panel_time`, `nseries` and `series_ids`. Construction checks that each
   (id, time) pair is unique and that time (and every id) has no `missing`. An ungrouped
