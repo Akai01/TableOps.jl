@@ -91,12 +91,12 @@ end
     @test msg(() -> lag(x; default = "a")) ==
         "lag: the values do not combine. " *
         "Got the column and the default: Int64 and String. " *
-        "Numbers combine with numbers; any other mix is an error. " *
+        "Numbers combine with numbers and text with text; any other mix is an error. " *
         "Convert the values to one type first."
     @test msg(() -> lag(["a"]; default = 0)) ==
         "lag: the values do not combine. " *
         "Got the column and the default: String and Int64. " *
-        "Numbers combine with numbers; any other mix is an error. " *
+        "Numbers combine with numbers and text with text; any other mix is an error. " *
         "Convert the values to one type first."
     @test occursin("lead: the values do not combine. " *
                    "Got the column and the default: Bool and Int64.",
@@ -354,7 +354,7 @@ end
     @test r == [] && eltype(r) == Missing
     @test msg(() -> case_when([true, false] => Any[1, "a"])) ==
         "case_when: the values do not combine. Got Int64 and String. " *
-        "Numbers combine with numbers; any other mix is an error. " *
+        "Numbers combine with numbers and text with text; any other mix is an error. " *
         "Give every value one type."
     @test case_when(BitVector([true, false]) => :a; default = :b) == [:a, :b]
     @test case_when([true, missing] => 1; default = 0) == [1, 0]
@@ -365,15 +365,15 @@ end
     # the values combine like the other combining verbs
     @test msg(() -> case_when([true] => 1, [false] => "a")) ==
         "case_when: the values do not combine. Got Int64 and String. " *
-        "Numbers combine with numbers; any other mix is an error. " *
+        "Numbers combine with numbers and text with text; any other mix is an error. " *
         "Give every value one type."
     @test msg(() -> case_when([true] => 1; default = "a")) ==
         "case_when: the values do not combine. Got Int64 and String. " *
-        "Numbers combine with numbers; any other mix is an error. " *
+        "Numbers combine with numbers and text with text; any other mix is an error. " *
         "Give every value one type."
     @test msg(() -> case_when([true] => 1, [false] => true)) ==
         "case_when: the values do not combine. Got Int64 and Bool. " *
-        "Numbers combine with numbers; any other mix is an error. " *
+        "Numbers combine with numbers and text with text; any other mix is an error. " *
         "Give every value one type."
     @test msg(() -> case_when([true] => 2^53 + 1, [false] => 0.5)) ==
         "case_when: an integer has no exact Float64 value. " *

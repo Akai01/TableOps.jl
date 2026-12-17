@@ -30,7 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   any other `AbstractString` combine to `String`, not only in the keys of a join. A
   `mutate`, `summarize` or `case_when` result that mixes them, a `lag` or `lead` default
   of another text type, and a `fill_gaps` fill value of another text type are no longer an
-  error; `Char` and `Symbol` are still not text.
+  error; `Char` and `Symbol` are still not text. The fix text of these errors now says
+  that text combines with text.
 - Joins: `inner_join`, `left_join`, `right_join`, `full_join`, `semi_join`, `anti_join`
   and `cross_join`, with the macros `@inner_join` and so on, and a pipe form
   (`x |> left_join(y; by = :id)`). `by` is required (`:id`, `[:a, :b]` or `[:a => :b]`);

@@ -736,9 +736,9 @@ Every verb has a documented, deterministic output order.
   an error that lists the difference. The two columns of a name combine as in `bind_rows`,
   so the result has the types of `bind_rows(x, y)` for all three operations, whatever the
   rows are, and a column that may hold `missing` in `y` may in the result of `setdiff`
-  *(own choice)*. Only two tables are taken; more is an error that shows the chain. `x`
-  must be a TableOps table, `y` may be any Tables.jl table. There is no pipe form (see The
-  three forms).
+  *(own choice)*. Exactly two tables are taken: one is an error, and more is an error that
+  shows the chain. `x` must be a TableOps table, `y` may be any Tables.jl table. There is
+  no pipe form (see The three forms).
 
 ### Memory
 

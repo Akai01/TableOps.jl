@@ -119,23 +119,27 @@ end
     @test K(:inner_join, :k, :k, Any[1], Any[2]) === Any
     @test msg(() -> K(:inner_join, :id, :id, [1], ["a"])) ==
         "inner_join: the values do not combine. Got the key column id: Int64 and " *
-        "String. Numbers combine with numbers; any other mix is an error. " *
+        "String. " *
+        "Numbers combine with numbers and text with text; any other mix is an error. " *
         "Convert the values to one type first."
     @test msg(() -> K(:left_join, :id, :key, [1], ["a"])) ==
         "left_join: the values do not combine. Got the key columns id and key: " *
-        "Int64 and String. Numbers combine with numbers; any other mix is an error. " *
+        "Int64 and String. " *
+        "Numbers combine with numbers and text with text; any other mix is an error. " *
         "Convert the values to one type first."
     @test msg(() -> K(:left_join, :k, :k, [true], [1])) ==
         "left_join: the values do not combine. Got the key column k: Bool and Int64. " *
-        "Numbers combine with numbers; any other mix is an error. " *
+        "Numbers combine with numbers and text with text; any other mix is an error. " *
         "Convert the values to one type first."
     @test msg(() -> K(:left_join, :k, :k, [:a], ["a"])) ==
         "left_join: the values do not combine. Got the key column k: Symbol and " *
-        "String. Numbers combine with numbers; any other mix is an error. " *
+        "String. " *
+        "Numbers combine with numbers and text with text; any other mix is an error. " *
         "Convert the values to one type first."
     @test msg(() -> K(:left_join, :k, :k, UInt128[1], Int8[1])) ==
         "left_join: the values do not combine. Got the key column k: UInt128 and " *
-        "Int8. Numbers combine with numbers; any other mix is an error. " *
+        "Int8. " *
+        "Numbers combine with numbers and text with text; any other mix is an error. " *
         "Convert the values to one type first."
 
     C = TableOps._keycol
@@ -166,7 +170,8 @@ end
     @test r.lcols[2] === jcol(x, :j) && r.rcols[1] === jcol(y, :id)
     @test msg(() -> J(:inner_join, x, y, [:k => :j])) ==
         "inner_join: the values do not combine. Got the key columns k and j: " *
-        "Int64 and String. Numbers combine with numbers; any other mix is an error. " *
+        "Int64 and String. " *
+        "Numbers combine with numbers and text with text; any other mix is an error. " *
         "Convert the values to one type first."
     @test msg(() -> J(:inner_join, x, y, :k)) ==
         "inner_join: a key column is not in the right table. Got :k. " *
@@ -311,11 +316,12 @@ end
         "holds every integer up to 2^53."
     @test msg(() -> inner_join(xi, jt(; k = ["1"], b = [1]); by = :k)) ==
         "inner_join: the values do not combine. Got the key column k: Int64 and " *
-        "String. Numbers combine with numbers; any other mix is an error. " *
+        "String. " *
+        "Numbers combine with numbers and text with text; any other mix is an error. " *
         "Convert the values to one type first."
     @test msg(() -> inner_join(jt(; k = [true]), jt(; k = [1]); by = :k)) ==
         "inner_join: the values do not combine. Got the key column k: Bool and Int64. " *
-        "Numbers combine with numbers; any other mix is an error. " *
+        "Numbers combine with numbers and text with text; any other mix is an error. " *
         "Convert the values to one type first."
     # text of different types matches by value
     xs = jt(; k = ["a", "b"], a = [1, 2])

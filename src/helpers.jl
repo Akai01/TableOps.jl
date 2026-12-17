@@ -21,7 +21,7 @@ function _joined(verb::Symbol, what::String, A::Type, B::Type)::Type
     S = _combine(Type[A, B])
     S === nothing && _argerror(verb, "the values do not combine",
         Text("$what: $A and $B"),
-        "Numbers combine with numbers; any other mix is an error. " *
+        "Numbers combine with numbers and text with text; any other mix is an error. " *
         "Convert the values to one type first.")
     S
 end
@@ -480,7 +480,7 @@ function _casetype(vals::Tuple, default)
     S = isempty(seen) ? Union{} : _mergetypes(seen)
     S isa Tuple && _argerror(:case_when, "the values do not combine",
         Text("$(seen[S[1]]) and $(seen[S[2]])"),
-        "Numbers combine with numbers; any other mix is an error. " *
+        "Numbers combine with numbers and text with text; any other mix is an error. " *
         "Give every value one type.")
     S === Union{} ? Missing : miss ? Union{Missing,S} : S
 end

@@ -288,6 +288,8 @@ end
     z = mk(s = String[], t = Int[], v = Float64[])
     @test same_table(bind_rows(z, p1), p1) && same_table(bind_rows(p1, z), p1)
     @test nrow(bind_rows(z, z)) == 0 && bind_rows(z, z) isa PanelTable
+    @test same_table(bind_rows(p1, Table()), p1)
+    @test same_table(bind_rows(Table(), p1), p1)
     check_panel_unchanged(p -> bind_rows(p, p2), p1)
     # an (id, time) pair twice is an error naming pair and rows
     dup = "bind_rows: an (id, time) pair is not unique. Got s = \"a\", t = 2 in rows " *
@@ -615,7 +617,24 @@ end
         "setdiff: the result does not keep the groups. Got table 1 is a grouped " *
         "table." * gfix
     @test same_table(union(ungroup(g), a), a)
+    # one table is not a set operation, and has no pipe form
+    for (f, verb) in ((union, "union"), (intersect, "intersect"), (setdiff, "setdiff"))
+        one = verb * ": a set operation takes two tables. Got one table. Write " *
+            verb * "(x, y); set operations have no pipe form."
+        @test msg(() -> f(a)) == one
+        @test msg(() -> f(g)) == one
+        @test msg(() -> f(p)) == one
+        @test msg(() -> a |> f(q)) == one
+    end
+    @test msg(() -> ∪(a)) ==
+        "union: a set operation takes two tables. Got one table. Write union(x, y); " *
+        "set operations have no pipe form."
+    @test msg(() -> ∩(a)) ==
+        "intersect: a set operation takes two tables. Got one table. Write " *
+        "intersect(x, y); set operations have no pipe form."
     # the functions of Base are unchanged
+    @test union([1, 2]) == [1, 2] && intersect(Set([1])) == Set([1])
+    @test setdiff([1, 2]) == [1, 2] && union(Set([1])) == Set([1])
     @test union([1, 2], [2, 3]) == [1, 2, 3] && intersect([1, 2], [2]) == [2]
     @test setdiff([1, 2, 3], [2]) == [1, 3]
     @test union(Set([1]), Set([2])) == Set([1, 2]) && union(1:2, 2:3) == [1, 2, 3]

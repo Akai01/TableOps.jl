@@ -199,7 +199,9 @@ that is already a column is an error, and so are table names without an `id`. A 
 not be called `id`.
 
 With one table argument the result is a function of a table, for `|>`: `x |> bind_rows(y)`
-binds `x` (position 1) and `y` (position 2). With no table it is an error.
+binds `x` (position 1) and `y` (position 2). With no table it is an error. To bind a
+collection `parts`, splat it: `bind_rows(parts...)`; with one element that is the pipe
+form and returns a function, so check `length(parts)` first.
 
 Tables with no columns are skipped. A [`GroupedTable`](@ref) is an error (call
 [`ungroup`](@ref) first). [`PanelTable`](@ref)s with the same id and time give a panel, with
@@ -383,6 +385,9 @@ end
 _setmany(verb::Symbol) = _argerror(verb, "a set operation takes two tables",
     Text("more than two"), "Chain them: $verb($verb(x, y), z).")
 
+_setone(verb::Symbol) = _argerror(verb, "a set operation takes two tables",
+    Text("one table"), "Write $verb(x, y); set operations have no pipe form.")
+
 """
     union(x, y)
 
@@ -404,8 +409,8 @@ A row that occurs several times in one table counts once. The result lists each 
 once, in the order of first appearance, the rows of `x` before the rows of `y`.
 
 A [`PanelTable`](@ref) is used as a table and the result is a plain [`Table`](@ref). A
-[`GroupedTable`](@ref) is an error (call [`ungroup`](@ref) first). More than two tables are
-an error: write `union(union(x, y), z)`.
+[`GroupedTable`](@ref) is an error (call [`ungroup`](@ref) first). One table, or more than
+two, is an error: write `union(union(x, y), z)`.
 
 # Examples
 ```jldoctest
@@ -426,14 +431,15 @@ julia> r = setdiff(x, y); (r.k, r.s)
 ```
 """
 Base.union(x::AbstractTable, y) = _setop(:union, x, y)
+Base.union(x::AbstractTable) = _setone(:union)
 Base.union(x::AbstractTable, y, z, more...) = _setmany(:union)
 
 """
     intersect(x, y)
 
-The distinct rows of `x` that are also rows of `y` (`INTERSECT` in SQL), in the order of
-`x`. Rows, columns, types, panels and groups are as in [`union`](@ref); the result has
-the types of `bind_rows(x, y)`.
+The distinct rows of `x`, a TableOps table, that are also rows of `y`, any Tables.jl table
+(`INTERSECT` in SQL), in the order of `x`. Rows, columns, types, panels and groups are as in
+[`union`](@ref); the result has the types of `bind_rows(x, y)`.
 
 # Examples
 ```jldoctest
@@ -448,14 +454,16 @@ julia> intersect(x, y).a
 ```
 """
 Base.intersect(x::AbstractTable, y) = _setop(:intersect, x, y)
+Base.intersect(x::AbstractTable) = _setone(:intersect)
 Base.intersect(x::AbstractTable, y, z, more...) = _setmany(:intersect)
 
 """
     setdiff(x, y)
 
-The distinct rows of `x` that are not rows of `y` (`EXCEPT` in SQL), in the order of `x`.
-Rows, columns, types, panels and groups are as in [`union`](@ref); the result has the types
-of `bind_rows(x, y)`, so a column that can hold `missing` in `y` can in the result.
+The distinct rows of `x`, a TableOps table, that are not rows of `y`, any Tables.jl table
+(`EXCEPT` in SQL), in the order of `x`. Rows, columns, types, panels and groups are as in
+[`union`](@ref); the result has the types of `bind_rows(x, y)`, so a column that can hold
+`missing` in `y` can in the result.
 
 # Examples
 ```jldoctest
@@ -470,4 +478,5 @@ julia> setdiff(x, y).a
 ```
 """
 Base.setdiff(x::AbstractTable, y) = _setop(:setdiff, x, y)
+Base.setdiff(x::AbstractTable) = _setone(:setdiff)
 Base.setdiff(x::AbstractTable, y, z, more...) = _setmany(:setdiff)

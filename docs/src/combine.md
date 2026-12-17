@@ -2,7 +2,8 @@
 
 Put tables together: below each other ([`bind_rows`](@ref)), beside each other
 ([`bind_cols`](@ref)), or as sets of rows (`union`, `intersect`, `setdiff`). Every argument
-is any Tables.jl table. The [Design](design.md) has the rules.
+is any Tables.jl table, except that the first table of `union`, `intersect` and `setdiff`
+must be a TableOps table. The [Design](design.md) has the rules.
 
 | Function | Result |
 |---|---|

@@ -661,14 +661,16 @@ end
     @test msg(() -> chk(Any['a', "b", 'c'])) == mix("Char", "String")
     @test msg(() -> lag(["a"]; default = 1)) ==
         "lag: the values do not combine. Got the column and the default: String and " *
-        "Int64. Numbers combine with numbers; any other mix is an error. " *
+        "Int64. " *
+        "Numbers combine with numbers and text with text; any other mix is an error. " *
         "Convert the values to one type first."
     @test msg(() -> lag(["a"]; default = 'c')) ==
         "lag: the values do not combine. Got the column and the default: String and " *
-        "Char. Numbers combine with numbers; any other mix is an error. " *
+        "Char. " *
+        "Numbers combine with numbers and text with text; any other mix is an error. " *
         "Convert the values to one type first."
     @test msg(() -> case_when(c1 => ss, c2 => :m)) ==
         "case_when: the values do not combine. Got SubString{String} and Symbol. " *
-        "Numbers combine with numbers; any other mix is an error. " *
+        "Numbers combine with numbers and text with text; any other mix is an error. " *
         "Give every value one type."
 end
