@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><meta name="referrer" content="no-referrer"/><title>Rolling windows · TableOps.jl</title><meta name="title" content="Rolling windows · TableOps.jl"/><meta property="og:title" content="Rolling windows · TableOps.jl"/><meta property="twitter:title" content="Rolling windows · TableOps.jl"/><meta name="description" content="Documentation for TableOps.jl."/><meta property="og:description" content="Documentation for TableOps.jl."/><meta property="twitter:description" content="Documentation for TableOps.jl."/><meta property="og:url" content="https://Akai01.github.io/TableOps.jl/windows/"/><meta property="twitter:url" content="https://Akai01.github.io/TableOps.jl/windows/"/><link rel="canonical" href="https://Akai01.github.io/TableOps.jl/windows/"/><script data-outdated-warner src="../assets/warner.js"></script><link href="https://cdnjs.cloudflare.com/ajax/libs/lato-font/3.0.0/css/lato-font.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/juliamono/0.63.2/juliamono.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/fontawesome.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/solid.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/brands.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.8/katex.min.css" rel="stylesheet" type="text/css"/><script>documenterBaseURL=".."</script><script src="https://cdnjs.cloudflare.com/ajax/libs/require.js/2.3.6/require.min.js" data-main="../assets/documenter.js"></script><script src="../search_index.js"></script><script src="../siteinfo.js"></script><script src="../../versions.js"></script><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/catppuccin-mocha.css" data-theme-name="catppuccin-mocha"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/catppuccin-macchiato.css" data-theme-name="catppuccin-macchiato"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/catppuccin-frappe.css" data-theme-name="catppuccin-frappe"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/catppuccin-latte.css" data-theme-name="catppuccin-latte"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/documenter-dark.css" data-theme-name="documenter-dark" data-theme-primary-dark/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/documenter-light.css" data-theme-name="documenter-light" data-theme-primary/><script src="../assets/themeswap.js"></script></head><body><div id="documenter"><nav class="docs-sidebar"><a class="docs-logo" href="../"><img src="../assets/logo.svg" alt="TableOps.jl logo"/></a><div class="docs-package-name"><span class="docs-autofit"><a href="../">TableOps.jl</a></span></div><button class="docs-search-query input is-rounded is-small is-clickable my-2 mx-auto py-1 px-2" id="documenter-search-query">Search docs (Ctrl + /)</button><ul class="docs-menu"><li><a class="tocitem" href="../">Home</a></li><li><a class="tocitem" href="../pickers/">Column pickers</a></li><li><a class="tocitem" href="../specs/">Column specifications</a></li><li><a class="tocitem" href="../columns/">Column verbs</a></li><li><a class="tocitem" href="../rows/">Row verbs</a></li><li><a class="tocitem" href="../grouping/">Grouping</a></li><li><a class="tocitem" href="../joins/">Joins</a></li><li><a class="tocitem" href="../combine/">Combining tables</a></li><li><a class="tocitem" href="../panels/">Panels</a></li><li><a class="tocitem" href="../helpers/">Helpers</a></li><li class="is-active"><a class="tocitem" href>Rolling windows</a><ul class="internal"><li><a class="tocitem" href="#Missing-values"><span>Missing values</span></a></li><li><a class="tocitem" href="#Groups-and-series"><span>Groups and series</span></a></li><li><a class="tocitem" href="#Series-with-gaps"><span>Series with gaps</span></a></li></ul></li><li><a class="tocitem" href="../macros/">Macros</a></li><li><a class="tocitem" href="../design/">Design</a></li></ul><div class="docs-version-selector field has-addons"><div class="control"><span class="docs-label button is-static is-size-7">Version</span></div><div class="docs-selector control is-expanded"><div class="select is-fullwidth is-size-7"><select id="documenter-version-selector"></select></div></div></div></nav><div class="docs-main"><header class="docs-navbar"><a class="docs-sidebar-button docs-navbar-link fa-solid fa-bars is-hidden-desktop" id="documenter-sidebar-button" href="#"></a><nav class="breadcrumb"><ul class="is-hidden-mobile"><li class="is-active"><a href>Rolling windows</a></li></ul><ul class="is-hidden-tablet"><li class="is-active"><a href>Rolling windows</a></li></ul></nav><div class="docs-right"><a class="docs-navbar-link" href="https://github.com/Akai01/TableOps.jl" title="View the repository on GitHub"><span class="docs-icon fa-brands"></span><span class="docs-label is-hidden-touch">GitHub</span></a><a class="docs-navbar-link" href="https://github.com/Akai01/TableOps.jl/blob/main/docs/src/windows.md#" title="Edit source on GitHub"><span class="docs-icon fa-solid"></span></a><a class="docs-settings-button docs-navbar-link fa-solid fa-gear" id="documenter-settings-button" href="#" title="Settings"></a><a class="docs-article-toggle-button fa-solid fa-chevron-up" id="documenter-article-toggle-button" href="javascript:;" title="Collapse all docstrings"></a></div></header><article class="content" id="documenter-page"><h1 id="Rolling-windows"><a class="docs-heading-anchor" href="#Rolling-windows">Rolling windows</a><a id="Rolling-windows-1"></a><a class="docs-heading-anchor-permalink" href="#Rolling-windows" title="Permalink"></a></h1><p>Functions of whole columns for <code>mutate</code>, <code>where</code> and <code>summarize</code>. The value in row <code>i</code> uses the <code>k</code> rows that end at row <code>i</code> (a trailing window). On a grouped table each runs once per group and on a panel once per series, so a window never crosses a group or a series. See the <a href="../design/">Design</a> for the rules.</p><table><tr><th style="text-align: right">Function</th><th style="text-align: right">Result for each window</th></tr><tr><td style="text-align: right"><a href="#TableOps.rolling_sum"><code>rolling_sum</code></a></td><td style="text-align: right">the sum</td></tr><tr><td style="text-align: right"><a href="#TableOps.rolling_mean"><code>rolling_mean</code></a></td><td style="text-align: right">the mean</td></tr><tr><td style="text-align: right"><a href="#TableOps.rolling_min"><code>rolling_min</code></a>, <a href="#TableOps.rolling_max"><code>rolling_max</code></a></td><td style="text-align: right">the smallest or largest value</td></tr><tr><td style="text-align: right"><a href="#TableOps.rolling_var"><code>rolling_var</code></a>, <a href="#TableOps.rolling_std"><code>rolling_std</code></a></td><td style="text-align: right">the sample variance or standard deviation</td></tr><tr><td style="text-align: right"><a href="#TableOps.rolling"><code>rolling</code></a></td><td style="text-align: right">any function of the window&#39;s values</td></tr></table><article><details class="docstring" open="true"><summary id="TableOps.rolling_sum"><a class="docstring-binding" href="#TableOps.rolling_sum"><code>TableOps.rolling_sum</code></a> — <span class="docstring-category">Function</span></summary><section><div><pre><code class="language-julia hljs">rolling_sum(x, k; partial = false)</code></pre><p>The sum of each trailing window of <code>k</code> rows of the vector <code>x</code>: row <code>i</code> of the result is the sum of rows <code>i - k + 1</code> to <code>i</code>. The first <code>k - 1</code> rows are <code>missing</code>, because their window is not full; <code>partial = true</code> sums the rows there are instead. A window that holds a <code>missing</code> gives <code>missing</code>, a <code>NaN</code> gives <code>NaN</code> and <code>Inf</code> with <code>-Inf</code> gives <code>NaN</code>, as <code>sum</code> does: nothing is skipped. To skip missing values, use <a href="#TableOps.rolling"><code>rolling</code></a> with a function that does. A <code>k</code> above <code>length(x)</code> is allowed: no window is full, so the result is <code>missing</code> unless <code>partial = true</code>. <code>k</code> must be an integer of at least 1.</p><p><code>x</code> holds <code>Bool</code>, fixed-size integers (up to 64 bits) or floats. As <code>sum</code>, integers and <code>Bool</code> sum to <code>Int</code> (<code>UInt</code> for unsigned types) and floats to their own type. An integer window sum that does not fit is an error, never a wrapped value. Float sums are accurate to rounding of each window&#39;s own sum, however large a value that left the window was, and a non-finite value that has left no longer matters. A sum of zero is <code>0.0</code>, never <code>-0.0</code> (<code>sum([-0.0, -0.0])</code> is <code>-0.0</code>; the two are <code>==</code>). A sum that overflows only in the middle is finite; <code>Inf</code> or <code>-Inf</code> appears when the exact sum is within about one unit in the last place of <code>floatmax</code> or beyond, as IEEE 754 overflow does at that threshold. The cost is O(<code>length(x)</code>); a window whose sum cancels to (nearly) zero while mixing very different scales (amounts of <code>1e8</code> and <code>1e-4</code> that are later reversed) may cost O(<code>k</code>) each, so the worst case is O(<code>length(x)</code> <code>k</code>). Prices, seasonal factors, differenced series and sparse ledgers stay O(<code>length(x)</code>).</p><p>The result has the type <code>Union{Missing,T}</code>, unless <code>partial = true</code> and <code>x</code> cannot hold <code>missing</code>. It is the column in a grouped table or panel too: the function runs once per group or series, so a window never crosses one. Rows are taken in the order they have, so <a href="../rows/#TableOps.arrange"><code>arrange</code></a> first when it matters (a panel is always in time order). On a series with gaps a window of <code>k</code> rows is not <code>k</code> periods: see <a href="../panels/#TableOps.fill_gaps"><code>fill_gaps</code></a>.</p><p><strong>Examples</strong></p><pre><code class="language-julia-repl hljs">julia&gt; using TableOps
+
+julia&gt; rolling_sum([1, 2, 3, 4, 5], 3)
+5-element Vector{Union{Missing, Int64}}:
+   missing
+   missing
+  6
+  9
+ 12
+
+julia&gt; rolling_sum([1.5, 2.5, 3.5], 2; partial = true)
+3-element Vector{Float64}:
+ 1.5
+ 4.0
+ 6.0</code></pre></div><a class="docs-sourcelink" target="_blank" href="https://github.com/Akai01/TableOps.jl/blob/ab059973c24873036b8b13d810fde25914a4f7fc/src/window.jl#L192-L240">source</a></section></details></article><article><details class="docstring" open="true"><summary id="TableOps.rolling_mean"><a class="docstring-binding" href="#TableOps.rolling_mean"><code>TableOps.rolling_mean</code></a> — <span class="docstring-category">Function</span></summary><section><div><pre><code class="language-julia hljs">rolling_mean(x, k; partial = false)</code></pre><p>The mean of each trailing window of <code>k</code> rows of the vector <code>x</code>: <a href="#TableOps.rolling_sum"><code>rolling_sum</code></a> divided by the number of rows in the window (<code>k</code>, or fewer with <code>partial = true</code>). The rules for <code>k</code>, <code>partial</code>, <code>missing</code>, <code>NaN</code>, the element types of <code>x</code>, grouped tables and panels are those of <a href="#TableOps.rolling_sum"><code>rolling_sum</code></a>. The result is a <code>Float64</code> for integers and <code>Bool</code>, and the float type of <code>x</code> otherwise, with <code>missing</code> as for <code>rolling_sum</code>.</p><p>The mean is within <code>4 eps</code> of the sum of the absolute values of the window divided by its row count when the window&#39;s sum is finite (a result in a subnormal or <code>Float16</code> range is limited by the precision of its type). A window whose sum overflows gives <code>Inf</code>, as <code>Statistics.mean([M, M, M])</code> with <code>M = floatmax()</code> does, even when the mean would fit.</p><p><strong>Examples</strong></p><pre><code class="language-julia-repl hljs">julia&gt; using TableOps
+
+julia&gt; rolling_mean([1, 2, 3, 4], 2)
+4-element Vector{Union{Missing, Float64}}:
+  missing
+ 1.5
+ 2.5
+ 3.5
+
+julia&gt; rolling_mean([1.0, 2.0, 6.0], 2; partial = true)
+3-element Vector{Float64}:
+ 1.0
+ 1.5
+ 4.0</code></pre></div><a class="docs-sourcelink" target="_blank" href="https://github.com/Akai01/TableOps.jl/blob/ab059973c24873036b8b13d810fde25914a4f7fc/src/window.jl#L243-L274">source</a></section></details></article><article><details class="docstring" open="true"><summary id="TableOps.rolling_min"><a class="docstring-binding" href="#TableOps.rolling_min"><code>TableOps.rolling_min</code></a> — <span class="docstring-category">Function</span></summary><section><div><pre><code class="language-julia hljs">rolling_min(x, k; partial = false)</code></pre><p>The smallest value in each trailing window of <code>k</code> rows of the vector <code>x</code>; the rules for <code>k</code>, <code>partial</code>, <code>missing</code>, grouped tables and panels are those of <a href="#TableOps.rolling_sum"><code>rolling_sum</code></a>. A window with a <code>NaN</code> gives <code>NaN</code>, as <code>minimum</code> does, and <code>-0.0</code> is smaller than <code>0.0</code>. <code>x</code> can hold any values that <code>isless</code> compares (numbers, strings, dates). The result has the element type of <code>x</code>, with <code>missing</code> as for <code>rolling_sum</code>. The cost is O(<code>length(x)</code>), with no work per window, whatever <code>k</code> is.</p><p><strong>Examples</strong></p><pre><code class="language-julia-repl hljs">julia&gt; using TableOps
+
+julia&gt; rolling_min([3, 1, 4, 1, 5], 2)
+5-element Vector{Union{Missing, Int64}}:
+  missing
+ 1
+ 1
+ 1
+ 1
+
+julia&gt; rolling_min([&quot;b&quot;, &quot;a&quot;, &quot;c&quot;], 2; partial = true)
+3-element Vector{String}:
+ &quot;b&quot;
+ &quot;a&quot;
+ &quot;a&quot;</code></pre></div><a class="docs-sourcelink" target="_blank" href="https://github.com/Akai01/TableOps.jl/blob/ab059973c24873036b8b13d810fde25914a4f7fc/src/window.jl#L347-L375">source</a></section></details></article><article><details class="docstring" open="true"><summary id="TableOps.rolling_max"><a class="docstring-binding" href="#TableOps.rolling_max"><code>TableOps.rolling_max</code></a> — <span class="docstring-category">Function</span></summary><section><div><pre><code class="language-julia hljs">rolling_max(x, k; partial = false)</code></pre><p>The largest value in each trailing window of <code>k</code> rows of the vector <code>x</code>: the rules are those of <a href="#TableOps.rolling_min"><code>rolling_min</code></a>, with the largest value in place of the smallest (a <code>NaN</code> gives <code>NaN</code>, and <code>0.0</code> is larger than <code>-0.0</code>).</p><p><strong>Examples</strong></p><pre><code class="language-julia-repl hljs">julia&gt; using TableOps
+
+julia&gt; rolling_max([3, 1, 4, 1, 5], 3)
+5-element Vector{Union{Missing, Int64}}:
+  missing
+  missing
+ 4
+ 4
+ 5</code></pre></div><a class="docs-sourcelink" target="_blank" href="https://github.com/Akai01/TableOps.jl/blob/ab059973c24873036b8b13d810fde25914a4f7fc/src/window.jl#L378-L397">source</a></section></details></article><article><details class="docstring" open="true"><summary id="TableOps.rolling_var"><a class="docstring-binding" href="#TableOps.rolling_var"><code>TableOps.rolling_var</code></a> — <span class="docstring-category">Function</span></summary><section><div><pre><code class="language-julia hljs">rolling_var(x, k; partial = false)</code></pre><p>The sample variance (divisor <code>n - 1</code>, as <code>Statistics.var</code>) of each trailing window of <code>k</code> rows of the vector <code>x</code>. The rules for <code>k</code>, <code>partial</code>, <code>missing</code>, the element types of <code>x</code>, grouped tables and panels are those of <a href="#TableOps.rolling_sum"><code>rolling_sum</code></a>. A window with a <code>NaN</code>, <code>Inf</code> or <code>-Inf</code> gives <code>NaN</code>, and so does a window of one row (<code>k = 1</code>, or the first row with <code>partial = true</code>), whose variance is not defined: <code>var([5.0])</code> is <code>NaN</code> too. The result is a <code>Float64</code> for integers and <code>Bool</code>, and the float type of <code>x</code> otherwise, with <code>missing</code> as for <code>rolling_sum</code>, and is never negative.</p><p>The update adds and removes one row at a time, on values shifted by a recent mean, and keeps a bound on its own rounding error; where the bound passes 1e-11 of the variance (a large value that has just left, a window of equal values, a mean that moves fast) it recomputes that window with the corrected two-pass formula. The result is within about 1e-11 of the variance, relative, also for values like <code>1e9 .+ 1e-3 .* randn(n)</code>, where the textbook formula and a plain running update lose every digit; it is not the plain <code>Statistics.var</code> of the window in those cases, which is the less accurate. The cost is O(<code>length(x)</code>), apart from the recomputed windows.</p><p><strong>Examples</strong></p><pre><code class="language-julia-repl hljs">julia&gt; using TableOps
+
+julia&gt; rolling_var([1.0, 2.0, 4.0, 8.0], 2)
+4-element Vector{Union{Missing, Float64}}:
+  missing
+ 0.5
+ 2.0
+ 8.0
+
+julia&gt; rolling_var([1, 3, 5], 2; partial = true)
+3-element Vector{Float64}:
+ NaN
+   2.0
+   2.0</code></pre></div><a class="docs-sourcelink" target="_blank" href="https://github.com/Akai01/TableOps.jl/blob/ab059973c24873036b8b13d810fde25914a4f7fc/src/window.jl#L505-L542">source</a></section></details></article><article><details class="docstring" open="true"><summary id="TableOps.rolling_std"><a class="docstring-binding" href="#TableOps.rolling_std"><code>TableOps.rolling_std</code></a> — <span class="docstring-category">Function</span></summary><section><div><pre><code class="language-julia hljs">rolling_std(x, k; partial = false)</code></pre><p>The square root of <a href="#TableOps.rolling_var"><code>rolling_var</code></a>: the sample standard deviation of each trailing window, with the same rules for <code>k</code>, <code>partial</code>, <code>missing</code>, <code>NaN</code>, element types, and result type.</p><p><strong>Examples</strong></p><pre><code class="language-julia-repl hljs">julia&gt; using TableOps
+
+julia&gt; rolling_std([1.0, 3.0, 3.0, 7.0], 2)
+4-element Vector{Union{Missing, Float64}}:
+  missing
+ 1.4142135623730951
+ 0.0
+ 2.8284271247461903</code></pre></div><a class="docs-sourcelink" target="_blank" href="https://github.com/Akai01/TableOps.jl/blob/ab059973c24873036b8b13d810fde25914a4f7fc/src/window.jl#L545-L563">source</a></section></details></article><article><details class="docstring" open="true"><summary id="TableOps.rolling"><a class="docstring-binding" href="#TableOps.rolling"><code>TableOps.rolling</code></a> — <span class="docstring-category">Function</span></summary><section><div><pre><code class="language-julia hljs">rolling(f, x, k; partial = false)</code></pre><p>Apply the function <code>f</code> to each trailing window of <code>k</code> rows of the vector <code>x</code> and collect the results: row <code>i</code> is <code>f</code> of rows <code>i - k + 1</code> to <code>i</code>, <code>missing</code> in the first <code>k - 1</code> rows unless <code>partial = true</code>, when <code>f</code> gets the shorter windows. Use it for any function the <code>rolling_*</code> helpers do not cover, such as <code>median</code> or a quantile; it costs O(<code>k</code>) per row and as much as <code>f</code> itself. <code>f</code> gets each window as a plain vector, with its <code>missing</code> values in it, so it decides what to do with them (<code>sum(skipmissing(w))</code> skips, <code>sum(w)</code> propagates). The window is a copy, refilled for every row, so <code>f</code> cannot change <code>x</code>; do not keep it. <code>f</code> must return one value for each window: a vector, a table or <code>nothing</code> is an error, and a function whose name ends in <code>!</code> is refused.</p><p>The results combine as in <a href="../columns/#TableOps.mutate"><code>mutate</code></a>: one element type (integers with floats make floats, any other mix is an error), <code>missing</code> where a window was not full or <code>f</code> returned it. The grouped and panel rules are those of <a href="#TableOps.rolling_sum"><code>rolling_sum</code></a>.</p><p><strong>Examples</strong></p><pre><code class="language-julia-repl hljs">julia&gt; using TableOps
+
+julia&gt; rolling(w -&gt; maximum(w) - minimum(w), [3, 1, 4, 1, 5], 3)
+5-element Vector{Union{Missing, Int64}}:
+  missing
+  missing
+ 3
+ 3
+ 4
+
+julia&gt; rolling(sum, [1.0, 2.0, 3.0], 2; partial = true)
+3-element Vector{Float64}:
+ 1.0
+ 3.0
+ 5.0</code></pre></div><a class="docs-sourcelink" target="_blank" href="https://github.com/Akai01/TableOps.jl/blob/ab059973c24873036b8b13d810fde25914a4f7fc/src/window.jl#L578-L613">source</a></section></details></article><h2 id="Missing-values"><a class="docs-heading-anchor" href="#Missing-values">Missing values</a><a id="Missing-values-1"></a><a class="docs-heading-anchor-permalink" href="#Missing-values" title="Permalink"></a></h2><p>A window that holds a <code>missing</code> gives <code>missing</code>, and a <code>NaN</code> gives <code>NaN</code>: nothing is skipped, as <code>sum</code> and <code>maximum</code> do not skip. A float window sum of zero is <code>0.0</code>, never <code>-0.0</code> (<code>sum([-0.0, -0.0])</code> is <code>-0.0</code>; the two are <code>==</code>). To skip, say so with a function of your own:</p><pre><code class="language-julia-repl hljs">julia&gt; using TableOps
+
+julia&gt; x = [1.0, missing, 3.0, 4.0];
+
+julia&gt; rolling_sum(x, 2)
+4-element Vector{Union{Missing, Float64}}:
+  missing
+  missing
+  missing
+ 7.0
+
+julia&gt; rolling(w -&gt; sum(skipmissing(w)), x, 2)
+4-element Vector{Union{Missing, Float64}}:
+  missing
+ 1.0
+ 3.0
+ 7.0</code></pre><h2 id="Groups-and-series"><a class="docs-heading-anchor" href="#Groups-and-series">Groups and series</a><a id="Groups-and-series-1"></a><a class="docs-heading-anchor-permalink" href="#Groups-and-series" title="Permalink"></a></h2><pre><code class="language-julia-repl hljs">julia&gt; using TableOps
+
+julia&gt; t = Table(; g = [&quot;a&quot;, &quot;a&quot;, &quot;a&quot;, &quot;b&quot;, &quot;b&quot;], x = [1.0, 2.0, 3.0, 10.0, 20.0]);
+
+julia&gt; @mutate(group_by(t, :g), m = rolling_mean(x, 2))
+GroupedTable: 2 groups by g
+5×3 Table
+ g             x         m
+ String  Float64  Float64?
+ ─────────────────────────
+ a           1.0   missing
+ a           2.0       1.5
+ a           3.0       2.5
+ b          10.0   missing
+ b          20.0      15.0</code></pre><p>Every <code>rolling_*</code> function is a window helper (<code>window_function</code> is <code>true</code>), so over a group that mixes several series of a panel, for example <code>group_by(p, :region)</code> when the id is <code>:store</code>, <code>mutate</code>, <code>where</code> and <code>summarize</code> refuse it, naming the fix: group by the id as well. The check sees <code>rolling_mean(x, 3)</code> in a macro expression, <code>:x =&gt; Base.Fix2(rolling_mean, 3)</code> and the other forms <a href="../panels/">described for <code>lag</code></a>; a lambda such as <code>:x =&gt; (x -&gt; rolling_mean(x, 3))</code> is not seen and runs, so prefer the forms above.</p><h2 id="Series-with-gaps"><a class="docs-heading-anchor" href="#Series-with-gaps">Series with gaps</a><a id="Series-with-gaps-1"></a><a class="docs-heading-anchor-permalink" href="#Series-with-gaps" title="Permalink"></a></h2><p>A window of <code>k</code> rows is <code>k</code> periods only if no row is missing from the series. On a panel with gaps, <code>rolling_mean(x, 2)</code> averages the two rows it has, which may be two days apart. Time is never guessed: write the gaps explicitly with <a href="../panels/#TableOps.fill_gaps"><code>fill_gaps</code></a>, and a window that holds a filled row is <code>missing</code>, so no period is silently left out.</p><pre><code class="language-julia-repl hljs">julia&gt; using TableOps
+
+julia&gt; p = PanelTable((store = [&quot;A&quot;, &quot;A&quot;, &quot;A&quot;, &quot;A&quot;], day = [1, 2, 4, 5],
+                       sales = [10.0, 20.0, 30.0, 40.0]); id = :store, time = :day);
+
+julia&gt; has_gaps(p; step = 1)
+true
+
+julia&gt; mutate(p; avg = :sales =&gt; Base.Fix2(rolling_mean, 2))
+PanelTable: 1 series by store, time day
+4×4 Table
+ store     day    sales       avg
+ String  Int64  Float64  Float64?
+ ────────────────────────────────
+ A           1     10.0   missing
+ A           2     20.0      15.0
+ A           4     30.0      25.0
+ A           5     40.0      35.0
+
+julia&gt; mutate(fill_gaps(p; step = 1); avg = :sales =&gt; Base.Fix2(rolling_mean, 2))
+PanelTable: 1 series by store, time day
+5×4 Table
+ store     day     sales       avg
+ String  Int64  Float64?  Float64?
+ ─────────────────────────────────
+ A           1      10.0   missing
+ A           2      20.0      15.0
+ A           3   missing   missing
+ A           4      30.0   missing
+ A           5      40.0      35.0</code></pre><p>For a window that ends before the current row (a forecasting feature), combine with <a href="../helpers/#TableOps.lag"><code>lag</code></a>: <code>lag(rolling_mean(x, 7))</code>.</p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../helpers/">« Helpers</a><a class="docs-footer-nextpage" href="../macros/">Macros »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Thursday 17 December 2026 08:19">Thursday 17 December 2026</span>. Using Julia version 1.13.5.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
